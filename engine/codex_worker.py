@@ -56,11 +56,15 @@ class Worker:
         pointer = re.search(r"DUO assignment: read (.+) and complete the assigned task\.", prompt)
         assignment = Path(pointer.group(1)) if pointer else None
         text = assignment.read_text() if assignment and assignment.is_file() else prompt
-        matches = list(re.finditer(r"(?m)^Broker task record: (.+)$", text))
+        # The assignment ends "... Task record: <path>.json."; an older form put "Broker task record:" on its own line.
+        matches = (list(re.finditer(r"(?m)^Broker task record: (.+)$", text)) or
+                   list(re.finditer(r"Task record: (\S+?\.json)", text)))
         if not matches:
             return
         found = matches[-1]
         path = Path(found.group(1).strip())
+        if not path.is_absolute():
+            path = Path.cwd() / path
         try:
             record = json.loads(path.read_text())
             self.broker_task = {"run_dir": str(path.parents[2]), "task_id": record["id"]}

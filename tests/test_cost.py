@@ -1,5 +1,7 @@
 """Approximate cost per task: exact when the CLI reports it, token rates otherwise, nothing when unknown."""
+import os
 import tempfile
+from pathlib import Path
 import unittest
 
 from engine import broker, cli_adapters, codex_worker, cost
@@ -78,6 +80,28 @@ class WorkerUsageTests(unittest.TestCase):
         for usage in ({"input_tokens": 10, "output_tokens": 1}, {"input_tokens": 5, "output_tokens": 2, "cached_input_tokens": 3}):
             worker.usage = codex_worker.add_usage(worker.usage, usage)
         self.assertEqual(worker.usage, {"input_tokens": 15, "output_tokens": 3, "cached_input_tokens": 3})
+
+    def test_the_worker_finds_its_task_from_the_real_assignment_text(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = Path(root) / ".duo/r1"
+            broker.ensure(run, "T", "Task", "Do it.")
+            record = broker.save_record(run, "T")
+            line = "If you must ask: `python broker.py ask ...`. Task record: " + os.path.relpath(record, root) + ".\n"
+            assignment = Path(root) / "assignment.md"
+            assignment.write_text("# Work\n\n" + line)
+            worker = codex_worker.Worker(["codex"], "codex")
+            cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                worker.configure_broker("DUO assignment: read %s and complete the assigned task." % assignment)
+                self.assertEqual(Path(worker.broker_task["run_dir"]).resolve(), run.resolve())
+                self.assertEqual(worker.broker_task["task_id"], "T")
+                worker.seen_model = "gpt-6.1-sol"
+                worker.usage = {"input_tokens": 1_000_000, "cached_input_tokens": 0, "output_tokens": 0}
+                worker.record_usage()
+            finally:
+                os.chdir(cwd)
+            self.assertAlmostEqual(broker.view(run)["nodes"][0]["cost"]["usd"], 2.0)
 
 
 if __name__ == "__main__":
