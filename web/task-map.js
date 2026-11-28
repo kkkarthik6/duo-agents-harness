@@ -100,7 +100,7 @@ export function renderTaskMap(root, graph, options = {}) {
     state = {run: options.runId, selected: null, open: new Set(['map','nodes', ...(options.runStatus === 'running' ? ['goals','contributions'] : [])]), files: new Map(), errors: null, errorsBusy: false};
     roots.set(root, state);
   }
-  const signature = JSON.stringify([graph, options.helper, options.runStatus, options.globalGoal, options.goalUpdates, options.currentGoal, options.contributions, options.packages, options.checks]);
+  const signature = JSON.stringify([graph, options.helper, options.runStatus, options.globalGoal, options.goalUpdates, options.currentGoal, options.contributions, options.packages, options.checks, options.buildShots]);
   if (state.signature === signature && !state.dirty) return;
   state.signature = signature; state.dirty = false;
   if (state.version !== graph?.updated) {
@@ -155,8 +155,57 @@ export function renderTaskMap(root, graph, options = {}) {
     catch (error) { state.diagnosticError = error.message; }
     state.errorsBusy = false; redraw();
   }
+  function appendTaskCards(body) {
+    const map = make('div', null, 'taskmap-nodes'); map.setAttribute('aria-label', 'Task nodes');
+    for (const node of nodes) {
+      const button = make('button', null, 'taskmap-node'); button.type = 'button';
+      button.dataset.task = node.id; button.dataset.status = node.status;
+      button.setAttribute('aria-pressed', String(node.id === state.selected));
+      const header = make('span', null, 'taskmap-node-top');
+      header.append(make('span', labels[node.status] || node.status, 'taskmap-badge'));
+      const amount = priced(node.cost);
+      const caption = amount ? amount + (node.cost.source === 'text_estimate' ? ' est.' : '')
+        : node.cost ? 'Price unavailable' : 'No usage yet';
+      const price = make('span', caption, 'taskmap-count taskmap-cost');
+      price.title = node.cost ? costTitle(node.cost) : 'No usage recorded for this task.';
+      if (!amount) price.classList.add('taskmap-cost-none');
+      header.append(price, make('span', `${node.outputs?.length || 0} ${(node.outputs?.length || 0) === 1 ? 'file' : 'files'}`, 'taskmap-count'));
+      button.append(header, make('strong', node.title || node.id, 'taskmap-node-title'));
+      button.title = node.id;
+      const images = node.outputs?.filter(isImage) || [];
+      const cover = images.findLast(image => image.path.split('/').includes('Build screenshots')) || images[0];
+      if (cover && options.imageUrl) {
+        const thumb = make('img', null, 'taskmap-thumbnail');
+        thumb.alt = '';
+        thumb.loading = 'lazy';
+        thumb.onerror = () => thumb.remove();
+        thumb.src = options.imageUrl(cover.path);
+        button.append(thumb);
+      }
+      if (node.current_role) button.append(make('span', node.current_role.replaceAll('_',' '), 'taskmap-hint'));
+      if (node.parent) button.append(make('span', '↳ Continues ' + node.parent, 'taskmap-parent'));
+      button.append(make('span', 'Updated ' + when(node.updated), 'taskmap-time'));
+      button.onclick = () => select(node.id); map.append(button);
+    }
+    body.append(block('nodes', 'Task nodes', content => content.append(map)));
+  }
+  const paths = new Set(nodes.flatMap(node => [...(node.outputs || []), ...(node.inherited_outputs || [])]
+    .filter(isImage).map(output => output.path)));
+  const groups = new Map();
+  if (options.buildShots?.length) groups.set('Build screenshots', [...options.buildShots].reverse());
+  if (options.imageUrl) for (const path of paths) {
+    const folders = path.split('/').slice(0,-1);
+    const title = folders.includes('Proposed design') ? 'Proposed design' : folders.includes('References') ? 'References' :
+      folders.includes('Build screenshots') ? 'Build screenshots' : 'Images';
+    if (!groups.has(title)) groups.set(title, []);
+    groups.get(title).push({path, url:options.imageUrl(path)});
+  }
   const anyUsage = nodes.some(node => node.cost?.calls);
   const panel = block('map', `Task map · ${nodes.length} task${nodes.length === 1 ? '' : 's'}`, body => {
+    if (nodes.length) appendTaskCards(body);
+    for (const title of ['Build screenshots', 'Proposed design', 'References', 'Images']) {
+      if (groups.has(title)) body.append(imageGallery(title, groups.get(title)));
+    }
     if (nodes.length && !nodes.some(node => priced(node.cost))) body.append(make('p', anyUsage
       ? 'No model price is available for the recorded usage.'
       : 'No usage has been recorded for this run.', 'taskmap-hint'));
@@ -234,37 +283,6 @@ export function renderTaskMap(root, graph, options = {}) {
       if (state.completionError) content.append(make('p',state.completionError));
     }));
     if (!nodes.length) { body.append(make('p', 'Task records appear when an agent receives an assignment.', 'taskmap-hint')); return; }
-    const map = make('div', null, 'taskmap-nodes'); map.setAttribute('aria-label', 'Task nodes');
-    for (const node of nodes) {
-      const button = make('button', null, 'taskmap-node'); button.type = 'button';
-      button.dataset.task = node.id; button.dataset.status = node.status;
-      button.setAttribute('aria-pressed', String(node.id === state.selected));
-      const header = make('span', null, 'taskmap-node-top');
-      header.append(make('span', labels[node.status] || node.status, 'taskmap-badge'));
-      const amount = priced(node.cost);
-      const caption = amount ? amount + (node.cost.source === 'text_estimate' ? ' est.' : '')
-        : node.cost ? 'Price unavailable' : 'No usage yet';
-      const price = make('span', caption, 'taskmap-count taskmap-cost');
-      price.title = node.cost ? costTitle(node.cost) : 'No usage recorded for this task.';
-      if (!amount) price.classList.add('taskmap-cost-none');
-      header.append(price, make('span', `${node.outputs?.length || 0} ${(node.outputs?.length || 0) === 1 ? 'file' : 'files'}`, 'taskmap-count'));
-      button.append(header, make('strong', node.title || node.id, 'taskmap-node-title'));
-      button.title = node.id;
-      const cover = node.outputs?.find(isImage);
-      if (cover && options.imageUrl) {
-        const thumb = make('img', null, 'taskmap-thumbnail');
-        thumb.alt = '';
-        thumb.loading = 'lazy';
-        thumb.onerror = () => thumb.remove();
-        thumb.src = options.imageUrl(cover.path);
-        button.append(thumb);
-      }
-      if (node.current_role) button.append(make('span', node.current_role.replaceAll('_',' '), 'taskmap-hint'));
-      if (node.parent) button.append(make('span', '↳ Continues ' + node.parent, 'taskmap-parent'));
-      button.append(make('span', 'Updated ' + when(node.updated), 'taskmap-time'));
-      button.onclick = () => select(node.id); map.append(button);
-    }
-    body.append(block('nodes', 'Task nodes', content => content.append(map)));
     const selected = nodes.find(n => n.id === state.selected);
     if (!selected) return;
     body.append(block('inspector', selected.id + ' · ' + (labels[selected.status] || selected.status), inspector => {
@@ -407,15 +425,5 @@ export function renderTaskMap(root, graph, options = {}) {
       }));
     }));
   });
-  const paths = new Set(nodes.flatMap(node => [...(node.outputs || []), ...(node.inherited_outputs || [])]
-    .filter(isImage).map(output => output.path)));
-  const groups = new Map();
-  if (options.imageUrl) for (const path of paths) {
-    const folders = path.split('/').slice(0,-1);
-    const title = folders.includes('Proposed design') ? 'Proposed design' : folders.includes('References') ? 'References' : 'Images';
-    if (!groups.has(title)) groups.set(title, []);
-    groups.get(title).push({path, url:options.imageUrl(path)});
-  }
-  root.replaceChildren(...['Proposed design','References','Images'].filter(title => groups.has(title))
-    .map(title => imageGallery(title, groups.get(title))), panel);
+  root.replaceChildren(panel);
 }

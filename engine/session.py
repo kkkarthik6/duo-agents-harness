@@ -22,7 +22,7 @@ from . import build_workflow as buildflow, research_workflow as researchflow
 from . import repeat_defect, loop_judge, jobs, delivery, model_policy, relay, task_output, broker, summary_agent, orchestration as orch
 from .tmux import capture, pane_dead, pane_env, send_key, send_text, split, tail_lines, tmux
 from .active_runtime import Counter
-from . import initial_planning
+from . import build_order, initial_planning
 from . import completion_summary
 from . import stop_guidance
 from . import task_context
@@ -1040,6 +1040,8 @@ class Session:
         if self._wait_for_jobs(p):
             self.save()
             return
+        if turn.kind in ("build", "revise") and build_order.BUILD_SCREENSHOTS not in p["prompt"]:
+            p["prompt"] += "\n" + build_order.BUILD_SCREENSHOTS
         p["assignment_text"] = p["prompt"]
         assigned = broker.assign(self.dir, p, s.get("title", "Task"), s["task"], self.ws)
         if s.get("size") != "trivial":

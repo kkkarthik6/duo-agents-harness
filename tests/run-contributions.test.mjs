@@ -12,6 +12,7 @@ class Element {
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
   addEventListener() {}
+  setAttribute() {}
   text() { return [this.textContent, ...this.children.map(child => child.text())].filter(Boolean).join('\n'); }
 }
 
@@ -63,10 +64,21 @@ test('task images appear on their node and in the selected task details', () => 
     const preview = all(root.children[0]).find(el => el.tag === 'img');
     assert.equal(preview.src, '/api/task-image?id=trial&path=draft+%232.PNG');
     all(root).find(el => el.dataset.task === 'text').onclick();
-    assert.match(root.children[0].text(), /Images.*draft #2.PNG/s);
-    graph.nodes[0].outputs.push({path:'References/source.png'}, {path:'Proposed design/original.png'});
+    assert.match(root.text(), /Images.*draft #2.PNG/s);
+    graph.nodes[0].outputs.push({path:'References/source.png'}, {path:'Proposed design/original.png'},
+      {path:'Build screenshots/play.png'});
+    const sections = () => root.children[0].children[1].children;
     renderTaskMap(root, graph, options);
-    assert.match(root.children[0].text(), /Proposed design.*original.png/s);
-    assert.match(root.children[1].text(), /References.*source.png/s);
+    assert.equal(sections()[0].dataset.section, 'nodes');
+    assert.equal(sections()[1].children[0].textContent, 'Build screenshots');
+    assert.match(sections()[1].text(), /play.png/);
+    assert.match(sections()[2].text(), /Proposed design.*original.png/s);
+    assert.match(sections()[3].text(), /References.*source.png/s);
+    const cover = all(sections()[0]).find(el => el.tag === 'img');
+    assert.equal(cover.src, options.imageUrl('Build screenshots/play.png'));
+    options.buildShots = [{path:'round-2.png', url:'/api/shot?id=trial&f=round-2.png', project:'Round 2'}];
+    renderTaskMap(root, graph, options);
+    assert.match(sections()[1].text(), /round-2.png.*Round 2/s);
+    assert.equal(all(sections()[1]).find(el => el.tag === 'img').src, options.buildShots[0].url);
   } finally { delete globalThis.document; }
 });

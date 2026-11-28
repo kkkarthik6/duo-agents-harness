@@ -974,6 +974,10 @@ function renderRunMap(s) {
       if (saved.kind !== 'text') throw new Error('The next-run prompt is not readable text.');
       await showStart(saved.content,s.workspace);
     },
+    buildShots:(s?.shots || []).filter(shot => shot.kind === 'image' && shot.file).map(shot => ({
+      path:shot.file, project:'Round ' + shot.round,
+      url:'/api/shot?' + new URLSearchParams({id:s.id, f:shot.file})
+    })),
     imageUrl:path => '/api/task-image?' + new URLSearchParams({id:s.id, path}),
     readFile:path => api('/api/task-file?' + new URLSearchParams({id:s.id, path})),
     readErrors:() => api('/api/task-errors?' + new URLSearchParams({id:s.id})),

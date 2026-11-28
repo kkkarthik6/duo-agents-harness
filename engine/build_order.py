@@ -1,10 +1,16 @@
 """Build order shared by every planner and builder prompt: functionality first, verification last."""
 
+BUILD_SCREENSHOTS = (
+    "When a game or app screen first works or visibly changes, capture the running screen. Save a new, "
+    "descriptive PNG in the assigned outcome folder under Build screenshots. Show the changed screen or "
+    "gameplay. If capture is unavailable, tell the user why in the handoff and continue building.")
+
 TEST_LAST = (
-    "Testing comes last. Do not write or run tests, browser checks, screenshots, accessibility measurements or any other "
-    "verification until all functionality in the plan is implemented. Before that point run only the compile, syntax or "
-    "startup check needed to keep editing. Verification is one final phase after all functionality exists. If verification "
-    "is blocked, record the blocker and keep building. Do not stall on it.")
+    "Testing comes last. Do not write or run tests, browser checks, accessibility measurements or any "
+    "other verification until all functionality in the plan is implemented. Before that point, use "
+    "compile, syntax or startup checks as needed to keep editing. " + BUILD_SCREENSHOTS +
+    " Verification is one final phase after all functionality exists. If verification is blocked, record "
+    "the blocker and keep building. Do not stall on it.")
 
 BUILDER_PROMPT_HEADING = "## Builder prompt"
 
