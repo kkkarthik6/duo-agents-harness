@@ -87,6 +87,29 @@ class CompletionSummaryTests(unittest.TestCase):
             self.assertEqual(writer.call_count,1)
         self.assertEqual(summary.latest(self.run)['status'],'superseded')
 
+    def test_a_summary_can_be_requested_while_the_run_is_in_progress(self):
+        self.state['status']='running';self.save_state()
+        with mock.patch.object(summary.helper,'run_cli',return_value=(True,self.report)) as writer:
+            self.assertEqual(summary.request(self.run,self.root,self.state,force=True)['status'],'writing');self.wait()
+        prompt=writer.call_args.args[2]
+        self.assertIn('NOT finished',prompt);self.assertIn('interim progress summary',prompt)
+        row=summary.latest(self.run)
+        self.assertEqual(row['status'],'ready');self.assertTrue(row['interim'])
+        self.assertTrue(json.loads(Path(row['sources']).read_text())['interim'])
+        self.assertIn('in-progress Duo run',Path(row['next_run']).read_text())
+        self.assertEqual(self.state['status'],'running')
+        self.state['status']='done';self.save_state()
+        self.state['status']='running';self.save_state()
+        with mock.patch.object(summary.helper,'run_cli',return_value=(True,self.report)):
+            summary.request(self.run,self.root,self.state,force=True);self.wait()
+        self.assertEqual(summary.latest(self.run)['version'],2)
+
+    def test_a_finished_run_summary_is_not_marked_interim_and_has_the_full_prompt(self):
+        with mock.patch.object(summary.helper,'run_cli',return_value=(True,self.report)) as writer:
+            summary.request(self.run,self.root,self.state,force=True);self.wait()
+        self.assertNotIn('NOT finished',writer.call_args.args[2])
+        self.assertFalse(summary.latest(self.run)['interim'])
+
     def test_restart_exposes_retry_and_preserves_source_snapshot(self):
         broker.event(self.run,'completion_summary',status='writing',process_id=99999999,signature='old')
         with mock.patch.object(summary.os,'kill',side_effect=ProcessLookupError):

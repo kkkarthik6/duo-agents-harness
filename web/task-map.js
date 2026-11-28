@@ -149,15 +149,16 @@ export function renderTaskMap(root, graph, options = {}) {
       }));
     }));
     const completion = state.graph.completion_summary;
-    if (completion || options.runStatus === 'done') body.append(block('completion', 'Detailed completion handoff', content => {
+    if (completion || options.createCompletionSummary) body.append(block('completion', options.runStatus === 'done' ? 'Detailed completion handoff' : 'Run summary', content => {
       const status = completion?.status || 'not_started';
       const ready = ['ready','superseded'].includes(status) ? completion : completion?.previous;
-      const descriptions = {writing:'The task is done. A medium summary agent is preparing the detailed handoff.',
+      const descriptions = {writing:'A medium summary agent is preparing the detailed handoff.',
         ready:'The detailed handoff includes evidence, reusable files, user actions, and a next-run plan.',
-        unavailable:'The task remains done. The summary agent could not finish. Diagnostics are saved separately.',
-        interrupted:'Summary preparation was interrupted. The task remains done. You can retry.',
+        unavailable:'The summary agent could not finish. The run is unchanged. Diagnostics are saved separately.',
+        interrupted:'Summary preparation was interrupted. The run is unchanged. You can retry.',
         superseded:'This handoff belongs to an earlier completion. Review the current run before reusing it.'};
-      content.append(make('p', descriptions[status] || 'Create the detailed handoff for this completed run.', 'taskmap-hint'));
+      content.append(make('p', descriptions[status] || (options.runStatus === 'done' ? 'Create the detailed handoff for this completed run.' : 'The run is still going. Create a summary of its progress so far at any time.'), 'taskmap-hint'));
+      if (ready?.interim) content.append(make('p', 'Interim summary written while the run was in progress. Nothing in it is final.', 'taskmap-hint'));
       if (ready) {
         content.append(make('p', `Version ${ready.version} · ${ready.model} · ${when(ready.generated_at || ready.time)}`, 'taskmap-hint'));
         file(content, ready.path, 'Open detailed summary');
@@ -169,8 +170,9 @@ export function renderTaskMap(root, graph, options = {}) {
         }));
         content.append(make('p', 'Review user actions and edit the next-run goal before starting. This button does not start agents.', 'taskmap-hint'));
       }
-      if (options.runStatus === 'done' && options.createCompletionSummary) {
-        const button=action(status==='writing' ? 'Preparing detailed handoff…' : ready ? 'Create a new summary version' : 'Create or retry detailed summary', async () => {
+      if (options.createCompletionSummary) {
+        const live = options.runStatus !== 'done';
+        const button=action(status==='writing' ? 'Preparing summary…' : ready ? 'Create a new summary version' : live ? 'Summarize progress so far' : 'Create or retry detailed summary', async () => {
           button.disabled=true;
           try { await options.createCompletionSummary(); }
           catch (error) { state.completionError=error.message; redraw(); }

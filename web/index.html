@@ -676,7 +676,7 @@ function renderHeader(s) {
   if($('#rail').dataset.markup!==railHTML){$('#rail').innerHTML=railHTML;$('#rail').dataset.markup=railHTML;}
   if (s) {
     const stage=$('#summaryStage') || document.createElement('button'); stage.id='summaryStage';stage.className='btn'; stage.type='button';
-    stage.textContent='Summary · '+(s.broker?.completion_summary?.status || (s.status==='done'?'ready to prepare':'after completion'));
+    stage.textContent='Summary · '+(s.broker?.completion_summary?.status || (s.status==='done'?'ready to prepare':'available now'));
     stage.onclick=()=>{setRunPane('summary');renderSummaryDocument(S());}; $('#rail').append(stage);
   }
 }
@@ -990,11 +990,11 @@ function renderSummaryDocument(s) {
   const article=document.createElement('article'); article.className='summary-document';root.append(article);
   const heading=document.createElement('h2'); heading.textContent='Detailed summary'; article.append(heading);
   const note=document.createElement('p'); note.className='hint';
-  note.textContent=record ? `Version ${record.version} · ${record.model}` : stage?.status==='writing' ? 'The task is done. The summary agent is preparing the document.' : s?.status==='done' ? 'The task is done. Prepare its detailed summary below.' : 'The detailed summary is produced after this run is marked done.';
+  note.textContent=record ? `Version ${record.version} · ${record.model}${record.interim?' · interim, run was in progress':''}` : stage?.status==='writing' ? 'The summary agent is preparing the document.' : s?.status==='done' ? 'The task is done. Prepare its detailed summary below.' : 'The run is still going. You can summarize its progress so far.';
   article.append(note);
   if(stage && stage.status!=='ready' && record) { const warning=document.createElement('p');warning.textContent='This is an earlier saved summary. Check the current run and evidence before reusing it.';article.append(warning); }
-  if(s?.status==='done' && stage?.status!=='writing') {
-    const retry=document.createElement('button');retry.className='btn';retry.textContent=record?'Create a new summary version':'Create or retry summary';
+  if(s && stage?.status!=='writing') {
+    const retry=document.createElement('button');retry.className='btn';retry.textContent=record?'Create a new summary version':s.status==='done'?'Create or retry summary':'Summarize progress so far';
     retry.onclick=async()=>{retry.disabled=true;try{await api('/api/completion-summary',{id:s.id});}catch(error){note.textContent=error.message;}finally{retry.disabled=false;}};article.append(retry);
   }
   if(!record) return;
