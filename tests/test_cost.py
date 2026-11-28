@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from engine import broker, cli_adapters, codex_worker, cost
+from engine import broker, cli_adapters, codex_worker, cost, token_ledger
 
 
 class UsageCostTests(unittest.TestCase):
@@ -26,6 +26,18 @@ class UsageCostTests(unittest.TestCase):
         for model, rate in cost.rates().items():
             self.assertTrue({"input", "output"} <= set(rate), model)
             self.assertTrue(all(isinstance(v, (int, float)) and v >= 0 for k, v in rate.items() if k != "note"), model)
+
+
+class CardEstimateTests(unittest.TestCase):
+    def test_saved_turns_fill_only_cards_without_recorded_usage(self):
+        rows = [{"n": n, "prompt_chars": 4000, "model": model} for n, model in
+                enumerate(["gpt-6-astra", "unknown", "gpt-6-astra"], 1)]
+        nodes = [{"id": "A"}, {"id": "B", "cost": {"usd": 0.5}}]
+        state = {"tokens": rows, "entries": [{"n": 1, "task_id": "A"}, {"n": 2, "task_id": "A"},
+                                              {"n": 3, "task_id": "B"}]}
+        token_ledger.add_card_estimates(state, nodes)
+        self.assertEqual(nodes[0]["cost"], {"usd": 0.01, "calls": 2, "unpriced": 1, "source": "text_estimate"})
+        self.assertEqual(nodes[1]["cost"], {"usd": 0.5})
 
 
 class AdapterUsageTests(unittest.TestCase):
@@ -80,6 +92,15 @@ class WorkerUsageTests(unittest.TestCase):
         for usage in ({"input_tokens": 10, "output_tokens": 1}, {"input_tokens": 5, "output_tokens": 2, "cached_input_tokens": 3}):
             worker.usage = codex_worker.add_usage(worker.usage, usage)
         self.assertEqual(worker.usage, {"input_tokens": 15, "output_tokens": 3, "cached_input_tokens": 3})
+
+    def test_short_assignment_links_to_a_task_in_a_path_with_spaces(self):
+        with tempfile.TemporaryDirectory(prefix="duo project ") as root:
+            run = Path(root) / ".duo/r1"
+            broker.ensure(run, "T", "Task", "Do it.")
+            record = broker.save_record(run, "T")
+            worker = codex_worker.Worker(["claude"], "claude")
+            worker.configure_broker(f"Do it.\nTask record: {record}.\n")
+            self.assertEqual(worker.broker_task, {"run_dir": str(run), "task_id": "T"})
 
     def test_the_worker_finds_its_task_from_the_real_assignment_text(self):
         with tempfile.TemporaryDirectory() as root:

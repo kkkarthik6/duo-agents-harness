@@ -10,9 +10,20 @@ const make = (tag, text, className) => {
   return value;
 };
 const isImage = output => /\.(?:png|jpe?g|gif|webp)$/i.test(output.path);
-export const money = usd => usd > 0 ? (usd < 0.01 ? '~<$0.01' : '~$' + usd.toFixed(2)) : '';
-const costTitle = cost => cost ? `Approximate cost of ${cost.calls} agent call${cost.calls === 1 ? '' : 's'}` +
-  (cost.unpriced ? ` (${cost.unpriced} could not be priced)` : '') : '';
+export const money = usd => Number.isFinite(usd) && usd >= 0
+  ? (usd > 0 && usd < 0.01 ? '~<$0.01' : '~$' + usd.toFixed(2)) : '';
+const priced = cost => cost && cost.calls > (cost.unpriced || 0) && money(cost.usd);
+export function runCostLabel(nodes = []) {
+  const pricedNodes = nodes.filter(node => priced(node.cost));
+  const runCost = pricedNodes.reduce((sum, node) => sum + node.cost.usd, 0);
+  const partial = pricedNodes.length < nodes.length || nodes.some(node => node.cost?.unpriced);
+  if (pricedNodes.length) return money(runCost) + (partial ? ' (partial)' : '');
+  return nodes.some(node => node.cost?.calls) ? 'Price unavailable' : 'No usage yet';
+}
+const costTitle = cost => (cost.source === 'text_estimate'
+  ? 'Estimated from saved prompt and reply lengths. Tool activity and other context are excluded.'
+  : `Approximate cost of ${cost.calls} agent call${cost.calls === 1 ? '' : 's'}.`) +
+  (cost.unpriced ? ` Missing model price for ${cost.unpriced}.` : '');
 const when = value => value ? new Date(typeof value === 'number' ? value * 1000 : value).toLocaleString() : 'No saved update';
 
 function styles() {
@@ -97,7 +108,6 @@ export function renderTaskMap(root, graph, options = {}) {
   }
   state.graph = graph || {nodes:[], progress:[]}; state.options = options;
   const nodes = state.graph.nodes || [];
-  const runCost = nodes.reduce((sum, node) => sum + (node.cost?.usd || 0), 0);
   if (!nodes.some(n => n.id === state.selected)) state.selected = null;
   const redraw = () => { state.dirty = true; renderTaskMap(root, state.graph, state.options); };
   const block = (id, title, build) => {
@@ -146,11 +156,10 @@ export function renderTaskMap(root, graph, options = {}) {
     state.errorsBusy = false; redraw();
   }
   const anyUsage = nodes.some(node => node.cost?.calls);
-  const unpricedOnly = anyUsage && !(runCost > 0);
-  const panel = block('map', `Task map · ${nodes.length} task${nodes.length === 1 ? '' : 's'}` + (money(runCost) ? ' · ' + money(runCost) : ''), body => {
-    if (nodes.length && !(runCost > 0)) body.append(make('p', unpricedOnly
-      ? 'Cost: usage was recorded but the model has no price. Add its rates to rubrics/model-prices.json.'
-      : 'Cost: no usage recorded for this run. Agents started before Duo 1.19.10 do not report it. Start a new run or restart the agents (duo quit, then duo).', 'taskmap-hint'));
+  const panel = block('map', `Task map · ${nodes.length} task${nodes.length === 1 ? '' : 's'}`, body => {
+    if (nodes.length && !nodes.some(node => priced(node.cost))) body.append(make('p', anyUsage
+      ? 'No model price is available for the recorded usage.'
+      : 'No usage has been recorded for this run.', 'taskmap-hint'));
     if (options.globalGoal) {
       body.append(block('goals', 'Global goal and current assignment', content => {
         content.append(make('h4', 'Global goal'), make('p', options.globalGoal));
@@ -232,10 +241,12 @@ export function renderTaskMap(root, graph, options = {}) {
       button.setAttribute('aria-pressed', String(node.id === state.selected));
       const header = make('span', null, 'taskmap-node-top');
       header.append(make('span', labels[node.status] || node.status, 'taskmap-badge'));
-      const price = make('span', money(node.cost?.usd) || '~$—', 'taskmap-count taskmap-cost');
-      price.title = node.cost ? costTitle(node.cost) + (money(node.cost.usd) ? '' : '. No price is known for its model.')
-        : 'No usage recorded for this task. Agents started before Duo 1.19.10 do not report cost.';
-      if (!money(node.cost?.usd)) price.classList.add('taskmap-cost-none');
+      const amount = priced(node.cost);
+      const caption = amount ? amount + (node.cost.source === 'text_estimate' ? ' est.' : '')
+        : node.cost ? 'Price unavailable' : 'No usage yet';
+      const price = make('span', caption, 'taskmap-count taskmap-cost');
+      price.title = node.cost ? costTitle(node.cost) : 'No usage recorded for this task.';
+      if (!amount) price.classList.add('taskmap-cost-none');
       header.append(price, make('span', `${node.outputs?.length || 0} ${(node.outputs?.length || 0) === 1 ? 'file' : 'files'}`, 'taskmap-count'));
       button.append(header, make('strong', node.title || node.id, 'taskmap-node-title'));
       button.title = node.id;

@@ -83,6 +83,7 @@ header > .hbtns { grid-column: 3; grid-row: 1; }
 .rail span.done b { background: var(--quiet); border-color: var(--quiet); color: var(--panel); }
 .rail span.now { color: var(--ink); background: var(--rule-soft); font-weight: 600; }
 .rail span.now b { border-color: var(--ink); }
+.rail .run-cost { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .rail em { font-style: normal; }
 .rail i { width: 10px; height: 1.5px; background: var(--rule); }
 
@@ -433,7 +434,7 @@ html[data-theme=light] { color-scheme: light; --bg: #EDF0F3; --panel: #F8F9FB; -
 .row .who { white-space: normal; overflow-wrap: anywhere; }
 @media (min-width: 761px) and (max-width: 1120px) {
   header { gap: 10px; grid-template-columns: auto minmax(0, 1fr) auto; }
-  header > .rail { display: none; }
+  header > .rail:not(:has(.run-cost)) { display: none; }
   .hbtns { display: flex; flex-wrap: wrap; gap: 4px; }
   .app:not(.page-view) { grid-template-columns: 200px minmax(0, 1fr) 320px; }
   .app.page-view { grid-template-columns: 200px minmax(0, 1fr) 0; }
@@ -535,7 +536,7 @@ window.addEventListener('unhandledrejection',event=>recordUIError(event.reason))
 </script>
 <script type="module">
 import {createNotificationCenter} from '/notifications.js';
-import {imageGallery, renderTaskMap} from '/task-map.js';
+import {imageGallery, renderTaskMap, runCostLabel} from '/task-map.js';
 import {createEvidenceCard} from '/research-evidence.js';
 const $ = s => document.querySelector(s);
 let noticeStorage = null;
@@ -672,7 +673,7 @@ function renderHeader(s) {
   const completed = new Set((s?.entries || []).map(row => ({assess:'frame',exchange:'frame',goal_assess:'frame',goal_assign:'frame',build:'deep',revise:'deep',critique:'deep'}[row.kind] || row.kind)));
   if ((s?.goal?.cycles || []).some(row=>row.status==='continue')) completed.add('further_work');
   const railHTML = (s?.goal_loop_version === 2 ? `<span class="cyc">Goal cycle ${Math.max(1,(s.goal?.cycles || []).length + (s.status==='done'?0:1))}</span>` : '') + (s?.cycle > 1 ? `<span class="cyc">Cycle ${s.cycle}</span>` : "") + PH.map((p, i) => (i ? "<i></i>" : "") +
-    `<span class="${s?.status==='done' && s.goal_loop_version===2 ? (completed.has(p[0]) ? 'done' : '') : i < idx ? "done" : i === idx ? "now" : ""}" ${i === idx ? 'aria-current="step"' : ""}><b>${i + 1}</b><em>${p[1]}</em></span>`).join("");
+    `<span class="${s?.status==='done' && s.goal_loop_version===2 ? (completed.has(p[0]) ? 'done' : '') : i < idx ? "done" : i === idx ? "now" : ""}" ${i === idx ? 'aria-current="step"' : ""}><b>${i + 1}</b><em>${p[1]}</em></span>`).join("") + (s ? `<span class="run-cost">Total cost · ${runCostLabel(s.broker?.nodes)}</span>` : "");
   if($('#rail').dataset.markup!==railHTML){$('#rail').innerHTML=railHTML;$('#rail').dataset.markup=railHTML;}
   if (s) {
     const stage=$('#summaryStage') || document.createElement('button'); stage.id='summaryStage';stage.className='btn'; stage.type='button';

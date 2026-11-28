@@ -58,7 +58,7 @@ class Worker:
         text = assignment.read_text() if assignment and assignment.is_file() else prompt
         # The assignment ends "... Task record: <path>.json."; an older form put "Broker task record:" on its own line.
         matches = (list(re.finditer(r"(?m)^Broker task record: (.+)$", text)) or
-                   list(re.finditer(r"Task record: (\S+?\.json)", text)))
+                   list(re.finditer(r"Task record: ([^\r\n]+?\.json)(?=\.?[ \t]*$)", text, re.M)))
         if not matches:
             return
         found = matches[-1]

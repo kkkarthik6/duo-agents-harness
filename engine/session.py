@@ -1044,6 +1044,8 @@ class Session:
         assigned = broker.assign(self.dir, p, s.get("title", "Task"), s["task"], self.ws)
         if s.get("size") != "trivial":
             p["prompt"] += assigned
+        else:
+            p["prompt"] += "\nTask record: " + p["broker_record"] + ".\n"
         if turn.kind == "continuation_review":
             p["prompt"] = broker.recovery_prompt(self.dir, task_id) + broker.assign(self.dir, p, s.get("title", "Task"), s["task"], self.ws) + task_output.instructions(self.ws, outcome_dir) + orch.contract(task_id, p["ack"]) + "\nWrite your reply to `%s`." % (self.dir / fname).resolve()
         route = s.get("initial_planning")
@@ -2391,6 +2393,7 @@ class Session:
                 s["human_agent_labels"].update({agent: name, orch.alias(self.st, agent): name})
         s.pop("handoff_log", None)
         s["broker"] = broker.view(self.dir)
+        token_ledger.add_card_estimates(self.st, s["broker"]["nodes"])
         s['conversation'] = run_chat.history(self.dir)
         s['task_context']=task_context.update(self.dir,self.ws,self.st,s['broker'])
         s["stop_reason"] = self.stop_reason()
