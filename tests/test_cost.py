@@ -73,6 +73,12 @@ class WorkerUsageTests(unittest.TestCase):
             worker.record_usage()
             self.assertIsNone(broker.view(run)["nodes"][0].get("cost"))
 
+    def test_usage_from_several_turns_in_one_call_is_summed(self):
+        worker = codex_worker.Worker(["codex"], "codex")
+        for usage in ({"input_tokens": 10, "output_tokens": 1}, {"input_tokens": 5, "output_tokens": 2, "cached_input_tokens": 3}):
+            worker.usage = codex_worker.add_usage(worker.usage, usage)
+        self.assertEqual(worker.usage, {"input_tokens": 15, "output_tokens": 3, "cached_input_tokens": 3})
+
 
 if __name__ == "__main__":
     unittest.main()

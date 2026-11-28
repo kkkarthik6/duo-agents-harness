@@ -46,3 +46,10 @@
 .duo-image-grid img { width: 100%; height: clamp(8rem,22vh,15rem); object-fit: contain; background: var(--raised,#fff); border: 1px solid var(--rule,#ddd); border-radius: 8px; }
 .duo-image-grid strong { font-size: .9rem; }
 .duo-image-grid small { color: var(--quiet,#596169); }
+
+.duo-taskmap .taskmap-thumbnail, .duo-image-grid img, .vshot { cursor: zoom-in; }
+.duo-lightbox { position: fixed; inset: 0; z-index: 10000; display: grid; grid-template-rows: auto 1fr auto; background: rgba(0,0,0,.82); padding: 1rem; gap: .5rem; }
+.duo-lightbox-close { justify-self: end; font: 600 .95rem/1 var(--ui,system-ui); padding: .55rem .9rem; border-radius: 8px; border: 1px solid #fff6; background: #111; color: #fff; cursor: pointer; }
+.duo-lightbox-stage { overflow: auto; display: grid; place-items: center; min-height: 0; }
+.duo-lightbox-stage img { max-width: none; max-height: none; width: auto; height: auto; background: #fff; border-radius: 4px; }
+.duo-lightbox-caption { margin: 0; color: #fff; font: .85rem/1.3 var(--ui,system-ui); text-align: center; overflow-wrap: anywhere; }

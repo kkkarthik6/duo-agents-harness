@@ -21,6 +21,43 @@ function styles() {
   link.href = new URL('./task-map.css', import.meta.url).href; document.head.append(link);
 }
 
+/* Full-size viewer. Any image link or thumbnail opens here at its original size; Esc, the backdrop or Close dismisses it. */
+export function openLightbox(url, caption) {
+  styles();
+  document.querySelector('.duo-lightbox')?.remove();
+  const overlay = make('div', null, 'duo-lightbox');
+  overlay.setAttribute('role', 'dialog'); overlay.setAttribute('aria-modal', 'true'); overlay.setAttribute('aria-label', caption || 'Image');
+  const close = make('button', 'Close', 'duo-lightbox-close'); close.type = 'button';
+  const stage = make('div', null, 'duo-lightbox-stage');
+  const image = make('img'); image.alt = caption || ''; image.src = url;
+  image.onerror = () => image.replaceWith(make('p', 'The image could not be loaded.'));
+  stage.append(image);
+  overlay.append(close, stage);
+  if (caption) overlay.append(make('p', caption, 'duo-lightbox-caption'));
+  const dismiss = () => { overlay.remove(); document.removeEventListener('keydown', onKey, true); previous?.focus?.(); };
+  const onKey = event => { if (event.key === 'Escape') { event.stopPropagation(); dismiss(); } };
+  const previous = document.activeElement;
+  close.onclick = dismiss;
+  overlay.onclick = event => { if (event.target === overlay || event.target === stage) dismiss(); };
+  document.addEventListener('keydown', onKey, true);
+  document.body.append(overlay); close.focus();
+  return overlay;
+}
+
+const IMAGE_LINK = /\/api\/(?:task-image|shot|versions\/shot)\?|\.(?:png|jpe?g|gif|webp)(?:$|\?)/i;
+if (typeof document !== 'undefined' && !globalThis.__duoLightbox) {
+  globalThis.__duoLightbox = true;
+  document.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    const thumb = event.target.closest?.('img.taskmap-thumbnail');
+    const link = event.target.closest?.('a[href]');
+    const url = thumb?.src || (link && (link.querySelector('img') || IMAGE_LINK.test(link.getAttribute('href'))) ? link.href : null);
+    if (!url) return;
+    event.preventDefault(); event.stopPropagation();
+    openLightbox(url, (link?.title || thumb?.closest('button')?.title || '').replace(/^Open full image · /, ''));
+  }, true);
+}
+
 export function imageGallery(title, images) {
   if (!images.length) return null;
   styles();
@@ -108,7 +145,12 @@ export function renderTaskMap(root, graph, options = {}) {
     catch (error) { state.diagnosticError = error.message; }
     state.errorsBusy = false; redraw();
   }
+  const anyUsage = nodes.some(node => node.cost?.calls);
+  const unpricedOnly = anyUsage && !(runCost > 0);
   const panel = block('map', `Task map · ${nodes.length} task${nodes.length === 1 ? '' : 's'}` + (money(runCost) ? ' · ' + money(runCost) : ''), body => {
+    if (nodes.length && !(runCost > 0)) body.append(make('p', unpricedOnly
+      ? 'Cost: usage was recorded but the model has no price. Add its rates to rubrics/model-prices.json.'
+      : 'Cost: no usage recorded for this run. Agents started before Duo 1.19.10 do not report it. Start a new run or restart the agents (duo quit, then duo).', 'taskmap-hint'));
     if (options.globalGoal) {
       body.append(block('goals', 'Global goal and current assignment', content => {
         content.append(make('h4', 'Global goal'), make('p', options.globalGoal));

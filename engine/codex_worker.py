@@ -16,6 +16,17 @@ from engine import network_policy, broker, cli_adapters, agent_failures, cost
 MAX_CONTEXT = 120_000
 
 
+def add_usage(total, latest):
+    """One call can report usage per turn; sum the numeric fields so none are lost."""
+    merged = dict(total)
+    for key, value in (latest or {}).items():
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            merged[key] = merged.get(key, 0) + value
+        elif value is not None:
+            merged[key] = value
+    return merged
+
+
 class Worker:
     def __init__(self, command, adapter_id=None):
         if not command:
@@ -114,7 +125,7 @@ class Worker:
                 replies.append(value)
                 print(value, flush=True)
             elif operation == 'usage':
-                self.usage = value
+                self.usage = add_usage(self.usage, value)
             elif operation == 'failure':
                 self.failure(value)
             elif operation == 'permission':
