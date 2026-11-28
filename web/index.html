@@ -721,7 +721,9 @@ function renderStatus(s) {
   if (!s) { $("#stext").textContent = "No session yet"; $("#ctl").innerHTML = ""; return; }
   const word = s.stop_reason?.rule === "Research reading pending" ? "Research paused" : {booting: "Starting", waiting: "Waiting for you", running: "Working", paused: "Paused", restart: "Restarting",
     done: "Done", stopped: "Stopped", error: "Problem"}[s.status] || s.status;
-  const why = s.stop_reason ? `<details class="stopwhy"><summary>${esc(s.stop_reason.rule)}</summary><p>${esc(s.stop_reason.why)}</p><p class="hint">${esc(s.stop_reason.next)}</p></details>` : "";
+  const stopSteps = s.stop_reason?.steps?.length ? `<ol class="stopsteps">${s.stop_reason.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol>` : (s.stop_reason ? `<p class="hint">${esc(s.stop_reason.next)}</p>` : "");
+  const stopWho = s.stop_reason && "needs_you" in s.stop_reason ? `<p class="hint"><b>${s.stop_reason.needs_you ? "Needs you" : "Nothing needed from you"}</b></p>` : "";
+  const why = s.stop_reason ? `<details class="stopwhy" ${s.stop_reason.steps?.length ? "open" : ""}><summary>${esc(s.stop_reason.rule)}</summary>${stopWho}<p>${esc(s.stop_reason.why)}</p>${stopSteps}</details>` : "";
   const ck = s.checklist || [];
   const ckText = ck.length ? `  <span class="hint">Checklist: ${ck.filter(i => i.done).length} of ${ck.length} done.</span>` : "";
   $("#stext").innerHTML = `<b>${esc(word)}</b>  ${s.stop_reason ? "" : esc(s.detail || "")}${why}${ckText}${s.sandbox_on ? `  <span class="hint">Docker sandbox ${s.sandbox_ready ? "ready" : "starting"}</span>` : ""}${["deep", "verify"].includes(s.phase) && ["running", "paused"].includes(s.status) ? `  <span class="hint">round ${s.round} of ${s.max_rounds}</span>` : ""}`;

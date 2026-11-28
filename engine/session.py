@@ -24,6 +24,7 @@ from .tmux import capture, pane_dead, pane_env, send_key, send_text, split, tail
 from .active_runtime import Counter
 from . import initial_planning
 from . import completion_summary
+from . import stop_guidance
 from . import task_context
 from . import session_index
 from . import workers
@@ -554,7 +555,11 @@ class Session:
             self.issue(phases.Turn(s["agents"][0], p["phase"], p["kind"], p["option_ids"]))
         self.save()
 
-    def _pause(self, rule, why, nxt, blocker=None):
+    def _last_error_id(self, p):
+        rows = broker.errors(self.dir, p.get("broker_task_id", p["task_id"]))
+        return rows[-1]["id"] if rows else None
+
+    def _pause(self, rule, why, nxt, blocker=None, steps=None, needs_you=None):
         """Stop the run for one named rule. The page shows the rule, why, and the next step."""
         s = self.st
         s["status"], s["paused"] = "waiting", True
@@ -567,6 +572,8 @@ class Session:
         if rule in ('Agent unavailable', 'No eligible model') or (blocker and not readable):
             # A named blocker has a fix the user can act on, so show it instead of the generic diagnostic notice.
             readable = {'rule': rule, 'why': why, 'next': nxt, 'error_id': error_id}
+        if steps and readable:
+            readable = dict(readable, steps=list(steps), needs_you=bool(needs_you))
         if readable:
             s['stop'] = readable
         s["detail"] = readable['why'] if readable else "Task paused. Diagnostic details are available separately."
@@ -1426,6 +1433,7 @@ class Session:
         if reply.outcome == "needs_human":
             broker.ask(self.dir,p.get("broker_task_id",p["task_id"]),reply.prose.strip() or "What information should I use to continue this task?")
         notes = task_output.review_notes(reply.summary) if p["kind"] == "critique" else {}
+        raw_detail = reply.prose or reply.summary
         clean = broker.route_result(self.dir, p, text, reply.to_dict())
         if clean != text:
             reply.prose = reply.summary = clean
@@ -1445,9 +1453,10 @@ class Session:
                                    n=p["n"], file=p["file"], task_id=p["task_id"], verdict=reply.verdict,
                                    outcome=reply.outcome, blocker=reply.blocker, **notes)
                 s['failed_turn'] = dict(p)
-                self._pause('Task blocked', reply.summary,
-                            notes.get("review_next") or 'Resolve the specific missing input or task blocker, then resume.',
-                            blocker=reply.blocker or "needs_human")
+                guide = stop_guidance.explain(p["kind"], reply.outcome, reply.blocker, raw_detail, notes,
+                                              error_id=self._last_error_id(p))
+                self._pause(guide["rule"], guide["why"], notes.get("review_next") or guide["next"],
+                            blocker=reply.blocker or "needs_human", steps=guide["steps"], needs_you=guide["needs_you"])
                 return
         if goal_loop.full_cycle(s) and p['kind'] == 'exchange':
             name = '02-build-assignment.md'
