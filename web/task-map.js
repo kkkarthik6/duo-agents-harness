@@ -231,11 +231,12 @@ export function renderTaskMap(root, graph, options = {}) {
       button.dataset.task = node.id; button.dataset.status = node.status;
       button.setAttribute('aria-pressed', String(node.id === state.selected));
       const header = make('span', null, 'taskmap-node-top');
-      header.append(make('span', labels[node.status] || node.status, 'taskmap-badge'),
-        make('span', `${node.outputs?.length || 0} ${(node.outputs?.length || 0) === 1 ? 'file' : 'files'}`, 'taskmap-count'));
-      if (money(node.cost?.usd)) {
-        const price = make('span', money(node.cost.usd), 'taskmap-count taskmap-cost'); price.title = costTitle(node.cost); header.append(price);
-      }
+      header.append(make('span', labels[node.status] || node.status, 'taskmap-badge'));
+      const price = make('span', money(node.cost?.usd) || '~$—', 'taskmap-count taskmap-cost');
+      price.title = node.cost ? costTitle(node.cost) + (money(node.cost.usd) ? '' : '. No price is known for its model.')
+        : 'No usage recorded for this task. Agents started before Duo 1.19.10 do not report cost.';
+      if (!money(node.cost?.usd)) price.classList.add('taskmap-cost-none');
+      header.append(price, make('span', `${node.outputs?.length || 0} ${(node.outputs?.length || 0) === 1 ? 'file' : 'files'}`, 'taskmap-count'));
       button.append(header, make('strong', node.title || node.id, 'taskmap-node-title'));
       button.title = node.id;
       const cover = node.outputs?.find(isImage);

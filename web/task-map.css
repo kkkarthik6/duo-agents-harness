@@ -53,3 +53,5 @@
 .duo-lightbox-stage { overflow: auto; display: grid; place-items: center; min-height: 0; }
 .duo-lightbox-stage img { max-width: none; max-height: none; width: auto; height: auto; background: #fff; border-radius: 4px; }
 .duo-lightbox-caption { margin: 0; color: #fff; font: .85rem/1.3 var(--ui,system-ui); text-align: center; overflow-wrap: anywhere; }
+
+.duo-taskmap .taskmap-cost-none { opacity: .55; }
