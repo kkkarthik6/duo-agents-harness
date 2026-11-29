@@ -8,8 +8,20 @@ Duo helps you build a working feature from one request. It coordinates the codin
 Duo aims for a **one-shot build**. You describe the outcome once, and Duo gives the builder enough detail to attempt the whole feature.
 One request can take several agent turns. Duo carries the requirements and review findings between turns so you can focus on what the feature should do.
 
-For example, ask: **“Add dark mode to Settings. Remember my choice when I reopen the app. Keep my current theme until I choose one.”**
-That gives Duo three things to check. A working switch alone covers only the first.
+### Built with Duo: a reading-list app
+
+The builder started with a mobile design and this request:
+
+> Build a single HTML page where I can add a book and mark it read. Test both actions.
+
+Duo built a shelf with book covers, a title field, and a **Mark read** button for each book.
+We opened the app, added *A Room of One’s Own*, marked it read, and reloaded the page. The book and its read status stayed on the shelf.
+
+| The starting shelf | After adding a book, marking it read, and reloading |
+| --- | --- |
+| <img src="docs/images/reading-list-shelf.png" width="295" alt="The Secret Garden and Treasure Island on the shelf, each with a Mark read button."> | <img src="docs/images/reading-list-read.png" width="295" alt="A Room of One’s Own at the top of the shelf with a green Read label."> |
+
+### How Duo supports a build
 
 - **Give the builder a complete brief.** For larger tasks, Duo asks the planner to inspect the project and name each required behavior.
   The builder gets the files, interfaces, dependencies, order of work, and checks for completion in one prompt.
@@ -47,7 +59,7 @@ http://127.0.0.1:8787 in your browser. From a source checkout, run `sh install.s
 
 ```bash
 duo                      # start Duo and open it in the browser
-duo "add a dark mode toggle to settings"
+duo "Build a reading-list app where I can add a book and mark it read. Test both actions."
 duo doctor               # show what Duo can find and what is missing
 duo models               # show the models each CLI reports
 duo quit                 # stop the engine and close all agents
