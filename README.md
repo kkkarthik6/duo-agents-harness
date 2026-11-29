@@ -1,13 +1,24 @@
 # Duo
 
-Duo makes the AI coding CLIs you already have check each other's work.
+Duo helps you build a working feature from one request. It coordinates the coding tools you already use:
+**Claude Code**, **Codex**, and **Google Antigravity**. Duo uses the command-line tools you have installed and signed in to.
 
-Give it one task. A large model writes a plan, a second large model critiques the plan, a smaller model
-builds it, and a third pass reviews the code. Each step is a fresh session, so no model grades its own
-work. Small asks skip all of that and run on one agent, the way the CLI would on its own.
+## Why use Duo?
 
-Duo works with **Claude Code**, **Codex** and **Google Antigravity**. It uses the CLIs you have installed
-and signed in to. It never installs them and never asks for API keys.
+Duo aims for a **one-shot build**. You describe the outcome once, and Duo gives the builder enough detail to attempt the whole feature.
+One request can take several agent turns. Duo carries the requirements and review findings between turns so you can focus on what the feature should do.
+
+For example, ask: **“Add dark mode to Settings. Remember my choice when I reopen the app. Keep my current theme until I choose one.”**
+That gives Duo three things to check. A working switch alone covers only the first.
+
+- **Give the builder a complete brief.** For larger tasks, Duo asks the planner to inspect the project and name each required behavior.
+  The builder gets the files, interfaces, dependencies, order of work, and checks for completion in one prompt.
+- **Build the whole feature before final testing.** The builder can compile or start the app while editing.
+  Duo schedules final verification after implementation so the builder can finish connected changes before testing them together.
+- **Keep independent work moving.** If one part needs a credential, file, or decision, Duo records what it needs.
+  Other parts whose requirements are met can proceed within the run budget.
+- **See why a run finished.** A fresh goal checker compares the original request with saved files and check results.
+  If a requirement remains open, Duo can assign another build pass or show what blocks progress. [How Duo checks a goal](docs/duo-goal-loop.md)
 
 ## Install
 
@@ -54,13 +65,12 @@ npx skills add kkkarthik6/duo@duo
 
 Duo first sizes the task.
 
-- **Quick path.** A short, single-part ask (about 90 words or fewer, no words like "architecture",
-  "migrate" or "refactor") goes to one agent using the CLI's default model. There is no plan or review
-  step. If it is not finished after two rounds or it stalls, Duo escalates to the full pipeline on its own.
+- **Quick path.** A small, direct edit can go straight to one agent. You can turn on an independent review with `quick_review`.
+  If the work stalls or needs more rounds, Duo can move it to the full pipeline.
 - **Full pipeline.**
   1. A large model inspects the project and writes a plan with checks you can observe.
   2. A fresh large model critiques the plan and lists every required fix in one pass.
-  3. A smaller model builds the approved plan and records real check results.
+  3. The builder implements the approved plan. Final verification checks the requested behavior.
   4. A fresh medium model reviews the changes. Required fixes go back to the builder.
 
 A reviewer is never a weaker tier than the author. When you have two CLIs, Duo reviews across providers,
