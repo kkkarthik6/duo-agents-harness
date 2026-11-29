@@ -8,18 +8,19 @@ Duo helps you build a working feature from one request. It coordinates the codin
 Duo aims for a **one-shot build**. You describe the outcome once, and Duo gives the builder enough detail to attempt the whole feature.
 One request can take several agent turns. Duo carries the requirements and review findings between turns so you can focus on what the feature should do.
 
-### Built with Duo: a reading-list app
+### Built with Duo: Clementine
 
-The builder started with a mobile design and this request:
+Clementine started with a question:
 
-> Build a single HTML page where I can add a book and mark it read. Test both actions.
+> Can you build all the UI screens that would be required for a modern nutrition tracking mobile app?
 
-Duo built a shelf with book covers, a title field, and a **Mark read** button for each book.
-We opened the app, added *A Room of One’s Own*, marked it read, and reloaded the page. The book and its read status stayed on the shelf.
+The screenshots below come from the second version of the working app. Follow one breakfast entry from the daily overview to the saved diary.
 
-| The starting shelf | After adding a book, marking it read, and reloading |
-| --- | --- |
-| <img src="docs/images/reading-list-shelf.png" width="295" alt="The Secret Garden and Treasure Island on the shelf, each with a Mark read button."> | <img src="docs/images/reading-list-read.png" width="295" alt="A Room of One’s Own at the top of the shelf with a green Read label."> |
+| Choose breakfast | Set the serving | Check the diary |
+| --- | --- | --- |
+| <img src="docs/images/clementine-overview.png" width="245" alt="Clementine’s daily overview with an empty meal diary and an Add food action beside Breakfast."> | <img src="docs/images/clementine-food-detail.png" width="245" alt="One boiled egg selected for Breakfast, with serving size, nutrients, and an Add to diary button."> | <img src="docs/images/clementine-populated-diary.png" width="245" alt="The saved egg appears under Breakfast. The meal total is 78 kcal and Undo is available."> |
+
+Clementine saves the journal in the browser. You can reopen it, change a serving, or undo the last addition. The same journal also supports custom foods and recipes.
 
 ### How Duo supports a build
 
@@ -59,7 +60,7 @@ http://127.0.0.1:8787 in your browser. From a source checkout, run `sh install.s
 
 ```bash
 duo                      # start Duo and open it in the browser
-duo "Build a reading-list app where I can add a book and mark it read. Test both actions."
+duo "Build a mobile nutrition journal where I can log breakfast, edit a serving, and see my daily totals."
 duo doctor               # show what Duo can find and what is missing
 duo models               # show the models each CLI reports
 duo quit                 # stop the engine and close all agents
