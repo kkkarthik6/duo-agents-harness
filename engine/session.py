@@ -616,6 +616,7 @@ class Session:
     def resume(self):
         """Start every agent again (after Stop, a closed tmux, or a Mac restart) and carry on."""
         s = self.st
+        repeat_defect.reset_after_stop(s)
         if s.get('pending') or (s.get('stop') or {}).get('rule') == 'Agent unavailable':
             if (s.get('stop') or {}).get('rule') == 'Agent unavailable':
                 s['agent_availability'] = {}
@@ -2289,8 +2290,11 @@ class Session:
     def control(self, action):
         s = self.st
         if action == "pause":
+            if not s.get("paused") and not s.get("stop"):
+                s["stop"] = {"rule": "Paused by you", "why": "You selected Pause.", "next": "Select Resume to continue."}
             s["paused"] = True
         elif action == "resume":
+            repeat_defect.reset_after_stop(s)
             s["paused"] = False
             s["stall"], s["last_changed"] = 0, None
             s["repeat_count"] = {}
@@ -2373,13 +2377,16 @@ class Session:
         if s.get("phase") == "deep" and s.get("round", 0) >= s.get("max_rounds", 0):
             return {"rule": "Round limit", "why": "Round %d of %d used, and the critic still asks for changes." % (s["round"], s["max_rounds"]),
                     "next": "Raise Build rounds in the run settings, then resume. New runs start at %d." % config.CFG["max_rounds"]}
+        if s.get("repeat_defect"):
+            return {"rule": "Repeated review finding", "why": s.get("loop_reason") or "Several reviews reported the same unresolved defect.",
+                    "next": "Read the latest review. Select Resume to give the builder another attempt."}
         if s.get("paused") and s.get("detail", "").endswith("Resume to accept it."):
             return {"rule": "High-impact change", "why": s["detail"][:-len(" Resume to accept it.")],
                     "next": "Resume to accept it, or send a message to change it."}
         if s.get("status") == "waiting" and "sandbox" in s.get("detail", "").lower():
             return {"rule": "Sandbox", "why": s.get("detail", ""), "next": "Check the sandbox log in the chat, fix Docker or the plan, then resume."}
         if s.get("paused"):
-            return {"rule": "Paused by you", "why": "The run is paused.", "next": "Resume when you are ready."}
+            return {"rule": "Run paused", "why": s.get("detail") or "The run is paused.", "next": "Select Resume to continue."}
         return {"rule": "Stopped", "why": s.get("detail") or "The run is stopped.", "next": "Resume to carry on where it left off."}
 
     def view(self):

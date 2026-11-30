@@ -19,3 +19,11 @@ def _same(a, b):
 def looping(prints):
     last = list(prints)[-LOOP_AFTER:]
     return len(last) == LOOP_AFTER and all(_same(last[0], p) for p in last[1:])
+
+
+def reset_after_stop(state):
+    """Start a new review window after a repeat-defect stop. Keep review entries and build limits."""
+    if state.pop("repeat_defect", False):
+        state.pop("loop_reason", None)
+        state.pop("stop_reason", None)
+        state.update(review_prints=[], review_run=0)
