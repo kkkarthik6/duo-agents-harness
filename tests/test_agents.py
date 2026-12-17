@@ -89,3 +89,40 @@ class OtherAgentTests(unittest.TestCase):
     def test_the_shipped_catalog_has_a_label_and_bins_for_each_entry(self):
         for aid, spec in agents.OTHER_AGENTS.items():
             self.assertTrue(spec["label"] and spec["bins"], aid)
+
+    def test_github_copilot_cli_is_autodetected_on_path_or_by_its_home_folder(self):
+        import tempfile
+        self.assertIn("copilot", agents.OTHER_AGENTS)
+        on_path = agents.detect_other(which=fake_which({"copilot"}), run=fake_run(), home=tempfile.mkdtemp())
+        self.assertEqual([(a["id"], a["label"], a["found_by"], a["launchable"]) for a in on_path],
+                         [("copilot", "GitHub Copilot CLI", "path", False)])
+        home = tempfile.mkdtemp()
+        (Path(home) / ".copilot").mkdir()
+        by_folder = agents.detect_other(which=fake_which(set()), run=fake_run(), home=home)
+        self.assertEqual([(a["id"], a["found_by"]) for a in by_folder], [("copilot", "folder")])
+
+    def test_copilot_downloaded_by_gh_is_found_outside_path(self):
+        import os, stat, tempfile
+        for env_key, base in (("GH_DATA_DIR", "ghdata"), ("XDG_DATA_HOME", "xdg/gh"), (None, ".local/share/gh")):
+            with self.subTest(env=env_key):
+                home = Path(tempfile.mkdtemp())
+                binary = home / base / "copilot" / "copilot"
+                binary.parent.mkdir(parents=True)
+                binary.write_text("#!/bin/sh\necho 1.0.80\n")
+                binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+                env = {}
+                if env_key == "GH_DATA_DIR":
+                    env[env_key] = str(home / "ghdata")
+                elif env_key:
+                    env[env_key] = str(home / "xdg")
+                found = agents.detect_other(which=fake_which(set()), run=fake_run(), home=home, env=env)
+                self.assertEqual([(a["id"], a["found_by"], a["path"]) for a in found],
+                                 [("copilot", "path", str(binary))])
+
+    def test_copilot_home_override_counts_as_its_folder(self):
+        import tempfile
+        home, custom = tempfile.mkdtemp(), tempfile.mkdtemp()
+        found = agents.detect_other(which=fake_which(set()), run=fake_run(), home=home, env={"COPILOT_HOME": custom})
+        self.assertEqual([(a["id"], a["found_by"]) for a in found], [("copilot", "folder")])
+        self.assertEqual(agents.detect_other(which=fake_which(set()), run=fake_run(), home=home,
+                                             env={"COPILOT_HOME": str(Path(custom) / "missing")}), [])

@@ -245,6 +245,8 @@ def detect(which=shutil.which, run=subprocess.run):
 # Other agent CLIs Duo can see on this Mac. Duo lists them but does not launch them: a launch needs a
 # reviewed command with a sandbox or approval mode, added per CLI. "bins" are command names on PATH;
 # "dirs" are the CLI's own folder in your home, which shows it is set up even when PATH misses it.
+# "home_env" names an environment variable that relocates that folder. "files" are executables kept
+# off PATH; "$VAR/..." entries apply only when VAR is set, and "~/..." is relative to your home.
 OTHER_AGENTS = {
     "hermes": {"label": "Hermes", "bins": ["hermes"], "dirs": [".hermes"]},
     "gemini": {"label": "Gemini CLI", "bins": ["gemini"], "dirs": [".gemini"]},
@@ -255,19 +257,48 @@ OTHER_AGENTS = {
     "amp": {"label": "Amp", "bins": ["amp"], "dirs": []},
     "cursor-agent": {"label": "Cursor Agent", "bins": ["cursor-agent"], "dirs": []},
     "cline": {"label": "Cline", "bins": ["cline"], "dirs": []},
+    # Installed by Homebrew, npm or the install script onto PATH. `gh copilot` downloads it into gh's
+    # data folder instead and never puts it on PATH. https://docs.github.com/copilot/how-tos/copilot-cli
+    "copilot": {"label": "GitHub Copilot CLI", "bins": ["copilot"], "dirs": [".copilot"], "home_env": "COPILOT_HOME",
+                "files": ["$GH_DATA_DIR/copilot/copilot", "$XDG_DATA_HOME/gh/copilot/copilot",
+                          "~/.local/share/gh/copilot/copilot"]},
 }
 
 
-def detect_other(which=shutil.which, run=subprocess.run, catalog=OTHER_AGENTS, known=AGENT_SPECS, home=None):
+def _expand(entry, home, env):
+    """Resolve a catalog path. None when it names an unset variable."""
+    if entry.startswith("$"):
+        name, _, rest = entry[1:].partition("/")
+        return Path(env[name]) / rest if env.get(name) else None
+    return home / entry.removeprefix("~/")
+
+
+def _off_path_executable(spec, home, env):
+    for entry in spec.get("files", []):
+        candidate = _expand(entry, home, env)
+        if candidate and candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _setup_folder(spec, home, env):
+    relocated = env.get(spec["home_env"]) if spec.get("home_env") else None
+    folders = [Path(relocated).expanduser()] if relocated else [home / d for d in spec.get("dirs", [])]
+    return next((f for f in folders if f.exists()), None)
+
+
+def detect_other(which=shutil.which, run=subprocess.run, catalog=OTHER_AGENTS, known=AGENT_SPECS, home=None, env=None):
     """CLIs from the catalog that are installed but not launchable yet.
     Each entry: {id, label, version, path, launchable, found_by}. found_by is "path" or "folder"."""
     home = Path(home or os.path.expanduser("~"))
+    env = os.environ if env is None else env
     found = []
     for aid, spec in catalog.items():
         if aid in known or aid in cli_adapters.registry():
             continue
-        path = next((p for p in (which(b) for b in spec["bins"]) if p), None)
-        folder = next((d for d in spec.get("dirs", []) if (home / d).exists()), None)
+        path = (next((p for p in (which(b) for b in spec["bins"]) if p), None)
+                or _off_path_executable(spec, home, env))
+        folder = _setup_folder(spec, home, env)
         if not path and not folder:
             continue
         version = ""
