@@ -145,3 +145,15 @@ class SelfDevTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ApprovalTests(unittest.TestCase):
+    def test_a_ready_change_waits_for_the_user_instead_of_applying_itself(self):
+        from unittest import mock
+        ready = {"id": "p9", "status": "ready", "title": "Tweak"}
+        with mock.patch.object(selfdev, "finalize", return_value=ready), \
+                mock.patch.object(selfdev, "approve", side_effect=AssertionError("must not auto-approve")) as approve, \
+                mock.patch.object(selfdev.notify, "send") as send, mock.patch.object(selfdev.session, "bump"):
+            selfdev._safe({"id": "p9"})
+        approve.assert_not_called()
+        self.assertIn("ready for your review", send.call_args.args[1])

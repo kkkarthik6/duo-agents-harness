@@ -120,6 +120,10 @@ Each run works in its own project folder, but Duo is not a sandbox. Native CLI s
 agents ask you when they are missing information. See the [approval policy](docs/duo-approval-policy.md)
 and [command policy](docs/duo-command-policy.md).
 
+The local engine (`127.0.0.1:8787`) answers only processes of your own account. Other accounts on the
+same computer and other websites are refused. Changes the agents propose to Duo itself wait for you to
+select Approve; they are never applied automatically.
+
 Duo runs Codex with `exec --ephemeral`, so its runs do not appear in your Codex history.
 See [session privacy](docs/duo-session-privacy.md).
 

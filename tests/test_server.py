@@ -60,6 +60,16 @@ class ServerTests(unittest.TestCase):
         self.assertEqual((code, body["ok"], body["version"]), (200, True, "2"))
         self.assertEqual(body["code"], code_id())
 
+    def test_another_accounts_connection_is_refused_before_any_route_runs(self):
+        from engine import server as server_mod
+        with mock.patch.object(server_mod.peer, "same_user", return_value=False) as owner, \
+                mock.patch.object(self.engine, "start") as start:
+            code, body = call(self.port, "/api/start", {"task": "x"})
+        self.assertEqual((code, body), (403, {"error": "forbidden"}))
+        start.assert_not_called()
+        self.assertEqual(owner.call_args.args[1], self.port)
+        self.assertEqual(call(self.port, "/api/health")[0], 200)
+
     def test_security_log_endpoint(self):
         code, body = call(self.port, "/api/security")
         self.assertEqual(code, 200)

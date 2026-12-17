@@ -15,7 +15,7 @@ from . import clone_agent, coremgr, extensions, features, feedback as feedback_m
 from .tmux import capture, send_key, send_text, tmux
 from .run_pool import RunPool
 from . import workers, session_index
-from . import initial_planning, project_handoff
+from . import initial_planning, project_handoff, peer
 
 WEB = config.APP_DIR / "web" / "index.html"
 code_id = config.code_id
@@ -347,6 +347,24 @@ class Engine(RunPool):
 
 def _fail(msg):
     raise ValueError(msg)
+
+
+FORBIDDEN_REPLY = (b"HTTP/1.0 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 22\r\n"
+                   b"Connection: close\r\n\r\n{\"error\": \"forbidden\"}")
+
+
+class OwnerOnlyServer(ThreadingHTTPServer):
+    """Serve only processes of the account running Duo; other accounts on this machine are refused."""
+
+    def process_request_thread(self, request, client_address):
+        if not peer.same_user(client_address[1], self.server_address[1]):
+            try:
+                request.sendall(FORBIDDEN_REPLY)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        super().process_request_thread(request, client_address)
 
 
 def make_server(port, engine):
@@ -811,7 +829,7 @@ def make_server(port, engine):
             except (ValueError, KeyError, RuntimeError, TypeError) as ex:
                 self._send(400, {"error": str(ex)})
 
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    srv = OwnerOnlyServer(("127.0.0.1", port), Handler)
     srv.daemon_threads = True
     engine.server = srv
     return srv

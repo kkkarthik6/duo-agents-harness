@@ -1,6 +1,6 @@
 {
   "name": "duo-agents",
-  "version": "1.19.19",
+  "version": "1.19.20",
   "description": "Duo: plan, review, build and review again across your Claude, Codex and Antigravity CLIs.",
   "bin": {
     "duo-agents": "npm/cli.js"
@@ -27,7 +27,8 @@
     "README.md",
     "skills",
     "LICENSE",
-    "INSTALL.md"
+    "INSTALL.md",
+    "!**/__pycache__/**"
   ],
   "keywords": [
     "ai",

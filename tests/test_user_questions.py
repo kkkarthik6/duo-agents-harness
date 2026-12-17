@@ -14,7 +14,7 @@ class UserQuestionTests(unittest.TestCase):
             question=broker.ask(folder,'C','Which source?')
             target=SimpleNamespace(st={'id':'saved','status':'stopped'},dir=Path(folder),human_message=mock.Mock(),save=mock.Mock(),control=mock.Mock())
             engine=server.Engine.__new__(server.Engine);engine.session=None;engine.sessions={}
-            with mock.patch.object(server,'ThreadingHTTPServer') as http:
+            with mock.patch.object(server,'OwnerOnlyServer') as http:
                 server.make_server(0,engine);cls=http.call_args.args[1]
             handler=object.__new__(cls);handler.path='/api/question-answer';handler.headers={'Content-Type':'application/json'}
             handler._trusted=lambda:True;handler._body=lambda:{'id':'saved','kind':'task','question_id':question['question_id'],'text':'Source B'};handler._send=mock.Mock()
@@ -57,7 +57,7 @@ class UserQuestionTests(unittest.TestCase):
         state.setdefault('status','running')
         current=SimpleNamespace(st=state,save=mock.Mock(),answer_decision=mock.Mock(),answer_wait=mock.Mock(),panes_alive=mock.Mock(return_value=True))
         engine=server.Engine.__new__(server.Engine);engine.session=current;engine.sessions={}
-        with mock.patch.object(server,'ThreadingHTTPServer') as http:
+        with mock.patch.object(server,'OwnerOnlyServer') as http:
             server.make_server(0,engine)
             cls=http.call_args.args[1]
         handler=object.__new__(cls);handler.path='/api/question-answer'

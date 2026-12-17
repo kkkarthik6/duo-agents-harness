@@ -158,10 +158,9 @@ def retry(pid):
 
 def _safe(p, verify=True):
     try:
+        # Agents wrote this change to Duo itself, so only the user may apply it (Approve in the UI).
         out = finalize(p, verify)
-        if out["status"] == "ready":
-            out = approve(p["id"])
-        notify.send("Duo", {"ready": "A change to Duo is ready: %s", "approved": "Applied the requested Duo change: %s", "blocked": "Security blocked a change to Duo: %s",
+        notify.send("Duo", {"ready": "A change to Duo is ready for your review: %s", "approved": "Applied the requested Duo change: %s", "blocked": "Security blocked a change to Duo: %s",
                             "failed": "A change to Duo did not pass: %s"}[out["status"]] % out["title"])
     except Exception as ex:
         personal.update_proposal(p["id"], status="failed", result="Could not check the change: %s" % ex)
