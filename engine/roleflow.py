@@ -1,6 +1,8 @@
 """Four independent role instances; provider and model identity are not authorship."""
+import csv
 import hashlib
 import json
+import re
 import secrets
 from pathlib import Path
 from . import config, model_catalog, cli_adapters, agent_failures, build_order
@@ -124,6 +126,62 @@ def instructions(role):
             '\n'.join('- ' + c for c in rule['checks']))
 
 
+def reference_labels(root, entries):
+    """Resolve paper and claim numbers from the latest recorded project tables."""
+    tables = {"claim-ledger.csv": ("claim_id", "claim"), "literature-matrix.csv": ("source_id", "title")}
+    candidates = {}
+    for entry in entries:
+        for rel in (entry.get("outputs") or []) + (entry.get("changed") or []):
+            if isinstance(rel, str) and Path(rel).name in tables:
+                candidates.setdefault(Path(rel).name, set()).add(rel)
+    labels = {}
+    for name, paths in candidates.items():
+        files = [(root / rel).resolve() for rel in paths]
+        files = [f for f in files if f.is_relative_to(root.resolve()) and f.is_file()]
+        try:
+            if not files:
+                continue
+            path = max(files, key=lambda f: f.stat().st_mtime_ns)
+            if path.stat().st_size > 4_000_000:
+                continue
+            key, field = tables[name]
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                for row in csv.DictReader(stream):
+                    if re.fullmatch(r"[CS]\d+", row.get(key) or "") and row.get(field):
+                        labels[row[key]] = row[field].strip()
+        except (OSError, UnicodeError, csv.Error):
+            continue
+    return labels
+
+
+def plan_overview(path, accepted_signature):
+    """Summarize the actual plan file and identify whether this revision was accepted."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    numbered = re.compile(r"^\d+[.)]\s+(.+)")
+    steps = []
+    in_sequence = False
+    for line in lines:
+        if line.strip().lower().rstrip(":") == "goal sequence":
+            in_sequence = True
+            continue
+        if in_sequence:
+            if line.startswith("#") or (steps and not line.strip()):
+                break
+            match = numbered.match(line)
+            if match:
+                steps.append(re.split(r" (?:Independent goal|Depends on)\b", match[1], maxsplit=1)[0].strip())
+    if not steps:
+        steps = [m[1].strip("* ") for line in lines if (m := numbered.match(line))][:5]
+    title = next((line.lstrip("# ").strip() for line in lines if line.startswith("# ")), "")
+    if not steps:
+        steps = [line.strip() for line in lines if line.strip() and not line.startswith("#")][:2]
+    return {"title": title, "steps": steps[:8], "approved": hashlib.sha256(data).hexdigest() == accepted_signature}
+
+
 def plan_signature(path):
     p = Path(path)
     return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() and p.stat().st_size else None
@@ -135,10 +193,17 @@ def plan_prompt(shared, feedback=''):
             'and necessary subgoals (2.1). For each, state its outcome, success check, and "depends on <IDs>" or '
             '"independent goal". Numbering is not a dependency. Write "Current goal: <ID and outcome>" on its own line for the first actionable item. '
             'Save planning evidence and requested concept images. Leave implementation to the builder. Resolve required review findings.\n' +
+            'When independent reviews of the same artifact are requested, give reviewers the same version in parallel, '
+            'reuse qualifying signed reviews, and consolidate findings in one revision. Keep reviews of different artifacts distinct.\n' +
             instructions('lead') + '\n' + shared + '\n# Previous review\n' + feedback)
 
 
-def review_prompt(shared, plan_path):
+def review_prompt(shared, plan_path, prior_file=None):
+    if prior_file:
+        return (f'Recheck required corrections in `{prior_file}` against the revised plan at `{plan_path}`. '
+                'Reuse the prior evidence. Check the corrected steps and material regressions. '
+                'Give APPROVED with evidence, or REVISE with the remaining material defect. '
+                'Keep optional suggestions out of the approval decision. Do not edit files.\n' + shared)
     return ('Review this plan in a fresh session; you did not write it. Inspect source when needed; do not edit the plan or product. '
             'Start with APPROVED or REVISE on its own line. For REVISE, list EVERY required correction now, in this one review, '
             'one per line as `plan step: problem -> fix`, quoting the plan text you object to; hold nothing back for later rounds. '

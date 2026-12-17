@@ -9,6 +9,27 @@ REVIEW = "REVISE. The index generator index() writes link destinations with unes
 
 
 class RepeatDefectTests(unittest.TestCase):
+    def test_markdown_stage_remaining_is_not_a_completed_delivery(self):
+        for label in ("**Stage remaining:**", "- **Stage remaining:**", "Stage remaining:"):
+            with self.subTest(label=label):
+                self.assertFalse(task_output.parse(label + " Citation checks are open.", {"kind":"revise"}).complete)
+                self.assertTrue(task_output.parse(label + " None.", {"kind":"revise"}).complete)
+
+    def test_markdown_findings_exclude_the_recurring_external_blocker(self):
+        self.assertEqual(repeat_defect.required_fixes("**Required fixes**\n1. Fix A.\n\n**Blocked:** B."), "1. Fix A.")
+
+    def test_one_independent_action_before_repeat_stop(self):
+        entry = {"kind":"critique", "verdict":"REVISE", "outcome":"progress",
+                 "prose":"**Next:** The builder can verify the citations offline."}
+        state = dict(phase="deep", deep_step="critique", roles={"builder":"codex"}, agents=["codex"],
+                     chosen="O1", round=2, max_rounds=8, repeat_defect=True, entries=[entry])
+        self.assertEqual(phases.next_turns(state)[0].kind, "revise")
+        self.assertEqual(state["independent_build_action"], "The builder can verify the citations offline.")
+        state.update(repeat_defect=True, deep_step="critique")
+        self.assertEqual(phases.next_turns(state), "stalled")
+        state.update(review_recovery_used=False, sec_blocked=True)
+        self.assertEqual(phases.next_turns(state), "stalled")
+
     def prints(self, *texts):
         return [repeat_defect.fingerprint(t) for t in texts]
 
@@ -77,11 +98,30 @@ class LoopJudgeTests(unittest.TestCase):
         self.assertIn("--- REVISE #7", text)
         self.assertNotIn("--- BUILD", text)
 
+    def test_late_findings_and_builder_evidence_reach_the_judge(self):
+        entries = [{"kind": kind, "n": n, "prose": "context " * 500 + evidence}
+                   for n, (kind, evidence) in enumerate([("critique", "Correct row 30."),
+                                                         ("revise", "Verified previous fixes."),
+                                                         ("critique", "Correct row 18.")])]
+        text = loop_judge.prompt(entries)
+        for entry in entries:
+            self.assertIn(entry["prose"], text)
+
+    def test_review_acknowledges_prior_fix_and_identifies_new_row(self):
+        def review(n, line):
+            return dict(n=n, kind="critique", prose=f"## Outcomes\n- Turn {n-2} fix: Achieved.\n"
+                        f"## Required fix\nCorrect `contents.md` line {line} and check the timestamp.")
+        entries = [review(23, 12), review(25, 30), review(27, 18)]
+        self.assertTrue(loop_judge.confirmed_progress(entries))
+        self.assertFalse(loop_judge.confirmed_progress(entries[:2] + [review(27, 12)]))
+        self.assertFalse(loop_judge.confirmed_progress(entries[:2] + [review(27, 30)]))
+        self.assertFalse(repeat_defect.looping([repeat_defect.fingerprint(e["prose"]) for e in entries]))
+
     def test_only_a_clear_loop_answer_stops_the_run(self):
         self.assertEqual(loop_judge.parse("LOOP: the index defect is outside the project; the owner must patch it"),
                          (True, "the index defect is outside the project; the owner must patch it"))
         self.assertEqual(loop_judge.parse("`LOOP: same defect`"), (True, "same defect"))
-        for text in ("PROGRESS", "", "maybe a loop?", "I could not tell"):
+        for text in ("PROGRESS", "", "maybe a loop?", "I could not tell", "LOOP?", "LOOPING is unlikely", "LOOP:", "PROGRESS\nLOOP: maybe"):
             self.assertEqual(loop_judge.parse(text), (False, ""), text)
 
     def test_the_judge_uses_the_first_cli_that_answers(self):

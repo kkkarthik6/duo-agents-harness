@@ -171,6 +171,29 @@ class QuickBriefTests(unittest.TestCase):
                         later = packet(kind, **kwargs)
                         self.assertNotIn(initial_planning.BASE, later)
                         self.assertNotIn(initial_planning.VISUAL, later)
+                        self.assertNotIn("Research method questions", later)
+                        run.st["pending"].pop()
+
+    def test_research_method_questions_reach_the_worker_assignments(self):
+        from engine import goal_loop
+        from engine.agents import Agent
+        from engine.phases import Turn
+        from engine.session import Session
+
+        with tempfile.TemporaryDirectory() as folder, (
+            mock.patch.dict(config.CFG, root=folder, auto_trust=False, triage="auto")
+        ), mock.patch.object(config, "DUO_HOME", Path(folder)), mock.patch.object(Session, "launch"):
+            worker = Agent("codex", "Codex", "codex", "codex", "test")
+            run = Session.create("Research and propose a new learning method.", [worker], task_type="research")
+            (run.dir / "plan.md").write_text("Propose a testable learning method.")
+            with mock.patch.object(run, "_start_continuation_worker"), mock.patch("engine.session.threading.Thread") as thread:
+                for kind, phase in (("exchange", "frame"), ("plan_review", "frame"), ("build", "deep"), ("critique", "deep")):
+                    with self.subTest(kind=kind):
+                        run.issue(Turn("codex", phase, kind))
+                        prompt = thread.call_args.kwargs["args"][1]
+                        self.assertIn(goal_loop.METHOD_QUESTIONS, prompt)
+                        if kind == "plan_review":
+                            self.assertIn("Check whether the plan answers these questions", prompt)
                         run.st["pending"].pop()
 
     def test_small_model_selects_only_known_profiles_and_falls_back_on_invalid_output(self):

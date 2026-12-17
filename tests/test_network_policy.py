@@ -12,7 +12,8 @@ class NetworkPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             words = shlex.split(agents.guarded_command('codex', agents.AGENT_SPECS['codex']['auto'], directory))
             self.assertIn('--approve-for-me', words)
-            self.assertFalse(any('network_proxy' in word or 'network_access' in word for word in words))
+            self.assertIn('sandbox_workspace_write.network_access=true', words)
+            self.assertFalse(any('network_proxy' in word for word in words))
             self.assertNotIn('workspace-write', words)
 
     def test_claude_uses_native_settings_without_duo_url_rules(self):

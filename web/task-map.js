@@ -26,6 +26,115 @@ const costTitle = cost => (cost.source === 'text_estimate'
   (cost.unpriced ? ` Missing model price for ${cost.unpriced}.` : '');
 const when = value => value ? new Date(typeof value === 'number' ? value * 1000 : value).toLocaleString() : 'No saved update';
 
+function excerpt(text, limit = 210) {
+  const clean = (text || '').replace(/[`*]/g, '').trim();
+  if (clean.length <= limit) return clean;
+  return clean.slice(0, limit).replace(/\s+\S*$/, '') + '…';
+}
+
+export function reportedActivity(text = '') {
+  const lines = text.split(/\r?\n/).filter(line => !/^\s*[|#]/.test(line))
+    .map(line => line.replace(/^\s*[-*]\s+/, '').trim());
+  const sentences = lines.flatMap(line => line.split(/(?<=[.!?])\s+(?=[A-Z`])/));
+  return [
+    sentences.find(sentence => /\b(?:downloaded|fetched)\b/i.test(sentence)),
+    sentences.find(sentence => /\b(?:experiment|experiments|training)\b/i.test(sentence) &&
+      /\b(?:ran|started|launched|performed|completed|was run|were run)\b/i.test(sentence))
+  ].filter((value,index,all) => value && all.indexOf(value) === index).map(text=>excerpt(text));
+}
+
+export function stageHighlights(report = '') {
+  const facts = [], explicit = [];
+  let section = '', inCode = false;
+  for (const raw of report.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (/^(```|~~~)/.test(line)) { inCode = !inCode; continue; }
+    if (inCode || !line || line.startsWith('|')) continue;
+    if (line.startsWith('#')) { section = line.replace(/^#+\s*/, '').toLowerCase(); continue; }
+    const text = line.replace(/^(?:[-*]\s+|\d+[.)]\s+)/, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\*\*/g,'');
+    const field = /^(Stage input|Stage work|Stage result|Stage remaining):\s*(.+)$/i.exec(text);
+    if (field) { explicit.push({label:field[1].toLowerCase().slice(6), text:excerpt(field[2])}); continue; }
+    if (/^(?:files?|outputs?|sources|references)$/.test(section) || /^(?:Reviewer|task_type|Patch|Canonical plan|Decision file|Ack|Current product):?\s/i.test(text)) continue;
+    const relevant = /\b(?:added|mapped|found|confirmed|checked|compared|verified|corrected|completed|matched|fixed|proposes|tested|failed|passed|reconciled|implemented|downloaded|read|reviewed|identified|still|remain[s]?)\b/i.test(text);
+    if (!relevant && !/^(?:result|decision|next|status):/i.test(text)) continue;
+    if (/^next:/i.test(text)) { facts.push({label:'remaining',text:excerpt(text.slice(5)),rank:5}); continue; }
+    const rank = /^(?:result|decision):/i.test(text) ? 4 : /changes|findings|results|checks performed/.test(section) ? 3 : 1;
+    facts.push({label:'reported',text:excerpt(text),rank});
+  }
+  if (explicit.length) return explicit;
+  const results = facts.filter(f=>f.label==='reported').sort((a,b)=>b.rank-a.rank).slice(0,2);
+  const next = facts.find(f=>f.label==='remaining');
+  return next ? [...results,next] : results;
+}
+
+function explainReference(text, references = {}) {
+  let first = true;
+  return String(text).replace(/\b[CS]\d{3,}\b/g, id => {
+    if (!first || !references[id]) return id;
+    first = false;
+    return id + ' (' + references[id] + ')';
+  });
+}
+
+function referenceText(text, references) {
+  const span = make('span');
+  const parts = explainReference(text, references).split(/(\b[CS]\d{3,}\b)/);
+  for (const part of parts) {
+    const meaning = references?.[part];
+    const piece = make(meaning ? 'abbr' : 'span', part);
+    if (meaning) piece.title = meaning;
+    span.append(piece);
+  }
+  return span;
+}
+
+function stageCard(assignment, node, replies, models, pending, progress, references) {
+  const lines = (assignment.specification || node.specification || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const instruction = lines.find(line => line.startsWith('Your task now:'))?.slice(14) ||
+    lines.find(line => !/^(?:DUO turn #|#|You are |Your handoff )/i.test(line));
+  const path = assignment.reply || '';
+  const reply = replies.find(e => (e.task === assignment.task_id || e.task === node.id) &&
+    (assignment.turn ? assignment.turn === e.n : path === e.file || path.endsWith('/' + e.file)));
+  const turn = assignment.turn || reply?.n || Number(path.match(/reply-(\d+)-[^/]+$/)?.[1]);
+  const model = assignment.model || models[turn] || assignment.agent;
+  const section = make('span', null, 'taskmap-stage');
+  section.append(make('strong', [turn && 'Turn ' + turn, assignment.role?.replaceAll('_',' '), model].filter(Boolean).join(' · ')));
+  const list = make('span', null, 'taskmap-stage-facts');
+  list.setAttribute('role','list');
+  const fact = (label, text) => {
+    const row = make('span'); row.setAttribute('role','listitem');
+    row.append(make('b', label + ' '), referenceText(text, references)); list.append(row);
+  };
+  const highlights = reply?.highlights || stageHighlights(reply?.result);
+  const assigned = lines.find(line=>/^Required next action:\s*\S/i.test(line))?.replace(/^Required next action:\s*/i,'') || instruction;
+  if (!highlights.some(f=>f.label==='input')) fact('Assigned:', excerpt(assigned) || 'No saved assignment.');
+  const labels = {input:'Received:',work:'Work reported:',result:'Result reported:',remaining:'Remaining:',reported:'Reported:'};
+  for (const item of highlights) fact(labels[item.label], item.text);
+  if (reply) {
+    if (reply.invalid || reply.verdict) fact('Review:', reply.invalid ? 'Invalid reply' : reply.verdict);
+    if (!highlights.length) {
+      const prose = (reply.result || '').split(/\r?\n/).find(line=>line.trim() &&
+        !/^(?:[#|`]|[-*]?\s*\[|APPROVED|REVISE|task_type:|Reviewer:|Ack:)/i.test(line.trim()) && !line.trim().endsWith(':'));
+      fact('Reported:', excerpt(prose) || 'The saved reply lists artifacts without a work summary.');
+    }
+    for (const activity of reply.activity || []) {
+      if (!highlights.some(f=>f.text.includes(activity))) fact('Activity reported:', activity);
+    }
+  } else {
+    const active = pending.find(p=>p.n === turn && (p.task === node.id || p.task === assignment.task_id));
+    const update = active && progress.findLast(event=>event.node === node.id && event.time >= assignment.time && event.text);
+    if (update) fact('Latest update:',excerpt(update.text));
+    else if (active?.now) fact('Latest worker output:',excerpt(active.now));
+    else if (active) fact('Now:', 'The worker has the assignment. Waiting for its first activity update.');
+    else fact('Result:', 'No finished reply recorded.');
+  }
+  for (const event of (node.worker_actions || []).filter(event=>assignment.attempt && event.attempt === assignment.attempt).slice(-3)) {
+    fact(when(event.time), event.action + ' · ' + event.status);
+  }
+  section.append(list);
+  return section;
+}
+
 function styles() {
   if (document.querySelector('link[data-task-map]')) return;
   const link = document.createElement('link'); link.rel = 'stylesheet'; link.dataset.taskMap = '';
@@ -97,10 +206,10 @@ export function renderTaskMap(root, graph, options = {}) {
   styles(); root.classList.add('duo-taskmap');
   let state = roots.get(root);
   if (!state || state.run !== options.runId) {
-    state = {run: options.runId, selected: null, open: new Set(['map','nodes', ...(options.runStatus === 'running' ? ['goals','contributions'] : [])]), files: new Map(), errors: null, errorsBusy: false};
+    state = {run: options.runId, selected: null, open: new Set(['map','nodes', ...(options.runStatus === 'running' ? ['contributions'] : [])]), files: new Map(), errors: null, errorsBusy: false};
     roots.set(root, state);
   }
-  const signature = JSON.stringify([graph, options.helper, options.runStatus, options.globalGoal, options.goalUpdates, options.currentGoal, options.contributions, options.packages, options.checks, options.buildShots]);
+  const signature = JSON.stringify([graph, options.helper, options.runStatus, options.globalGoal, options.goalUpdates, options.currentGoal, options.contributions, options.packages, options.checks, options.buildShots, options.stageReplies, options.turnModels, options.pendingActivity, options.plan, options.references]);
   if (state.signature === signature && !state.dirty) return;
   state.signature = signature; state.dirty = false;
   if (state.version !== graph?.updated) {
@@ -182,10 +291,19 @@ export function renderTaskMap(root, graph, options = {}) {
         thumb.src = options.imageUrl(cover.path);
         button.append(thumb);
       }
-      if (node.current_role) button.append(make('span', node.current_role.replaceAll('_',' '), 'taskmap-hint'));
+      const assignments = node.assignments || [];
+      const stages = assignments.map(assignment => stageCard(assignment, node, options.stageReplies || [], options.turnModels || {}, options.pendingActivity || [], graph.progress || [], options.references));
+      if (stages.length) button.append(stages.at(-1));
+      else if (node.current_role) button.append(make('span', node.current_role.replaceAll('_',' '), 'taskmap-hint'));
       if (node.parent) button.append(make('span', '↳ Continues ' + node.parent, 'taskmap-parent'));
       button.append(make('span', 'Updated ' + when(node.updated), 'taskmap-time'));
-      button.onclick = () => select(node.id); map.append(button);
+      button.onclick = () => select(node.id);
+      if (stages.length > 1) {
+        const group = make('div', null, 'taskmap-stage-group');
+        group.append(button, block('stages:' + node.id, 'Earlier stages (' + (stages.length - 1) + ')',
+          content => content.append(...stages.slice(0,-1))));
+        map.append(group);
+      } else map.append(button);
     }
     body.append(block('nodes', 'Task nodes', content => content.append(map)));
   }
@@ -202,6 +320,43 @@ export function renderTaskMap(root, graph, options = {}) {
   }
   const anyUsage = nodes.some(node => node.cost?.calls);
   const panel = block('map', `Task map · ${nodes.length} task${nodes.length === 1 ? '' : 's'}`, body => {
+    if (options.plan || options.stageReplies?.length || nodes.some(n=>n.worker_actions?.length)) {
+      const overview = make('section', null, 'taskmap-overview');
+      const plan = options.plan;
+      if (plan) {
+        const column = make('div');
+        column.append(make('h3', plan.approved ? 'Accepted plan' : 'Draft plan'));
+        if (plan.title) column.append(make('strong', plan.title));
+        const steps = make('ol');
+        for (const step of plan.steps) steps.append(make('li', explainReference(step, options.references)));
+        column.append(steps); overview.append(column);
+      }
+      const column = make('div');
+      column.append(make('h3', 'Recent agent steps'));
+      const records = nodes.flatMap(node=>(node.worker_actions || []).map(event=>({
+        time:event.time, text:event.actor + ' · ' + event.action + ' · ' + event.status
+      })));
+      for (const reply of options.stageReplies || []) {
+        const item = reply.highlights?.find(f=>['work','result','reported'].includes(f.label)) || reply.activity?.[0];
+        const text = typeof item === 'string' ? item : item?.text;
+        if (text) records.push({time:reply.time, text:'Turn ' + reply.n + ' reported · ' + text});
+      }
+      for (const node of nodes) {
+        for (const assignment of node.assignments || []) {
+          if (assignment.time) records.push({time:assignment.time, text:'Assigned ' + (assignment.role || 'work').replaceAll('_',' ') + ' to ' + (assignment.model || assignment.agent || 'worker')});
+        }
+      }
+      const list = make('ul');
+      for (const row of records.sort((a,b)=>(b.time || 0)-(a.time || 0)).slice(0,5)) {
+        list.append(make('li', (row.time ? when(row.time) + ' · ' : '') + explainReference(row.text,options.references)));
+      }
+      if (!records.length) list.append(make('li','Waiting for the first recorded step.'));
+      column.append(list); overview.append(column); body.append(overview);
+      const refs = Object.entries(options.references || {});
+      if (refs.length) body.append(block('references', 'Claim and source IDs (' + refs.length + ')', content=>{
+        for (const [id,text] of refs.sort(([a],[b])=>a.localeCompare(b))) content.append(make('p', id + ' · ' + text));
+      }));
+    }
     if (nodes.length) appendTaskCards(body);
     for (const title of ['Build screenshots', 'Proposed design', 'References', 'Images']) {
       if (groups.has(title)) body.append(imageGallery(title, groups.get(title)));

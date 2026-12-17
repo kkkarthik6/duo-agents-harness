@@ -74,7 +74,7 @@ def files_changed(state):
     return seen
 
 
-def _progress(state, rel):
+def _progress(state, rel, detailed):
     turns = _agent_turns(state)
     old, recent = turns[:-RECENT_TURNS], turns[-RECENT_TURNS:]
     lines = []
@@ -86,7 +86,8 @@ def _progress(state, rel):
     for e in recent:
         verdict = ' [%s]' % e['verdict'] if e.get('verdict') else ''
         where = ' (%s)' % os.path.normpath(rel + '/' + e['file']) if e.get('file') else ''
-        lines.append('- #%s %s%s: %s%s' % (e['n'], e['kind'], verdict, _clip(e.get('summary') or e.get('prose')), where))
+        summary = '' if e['n'] in detailed else ': ' + _clip(e.get('summary') or e.get('prose'))
+        lines.append('- #%s %s%s%s%s' % (e['n'], e['kind'], verdict, summary, where))
     return lines
 
 
@@ -145,20 +146,22 @@ def brief(state, kind=None, rel='.duo', patch=None):
         plan_state = 'approved' if state.get('plan_verdict') == 'APPROVED' else 'not yet approved'
         out.append('Plan: %s (%s). Extra stages requested: %s.' % (os.path.normpath(rel + '/plan.md'), plan_state,
                                                                     ', '.join(state.get('stage_requests') or {}) or 'none'))
-    progress = _progress(state, rel)
+    last_build = next((e for e in reversed(state.get('entries', [])) if e.get('kind') in ('build', 'revise')), None)
+    review = open_defects(state)
+    detailed = {e['n'] for e in (last_build if kind != 'build' else None, review)
+                if e and e.get('prose') and _clip(e.get('summary')) in _clip(e['prose'])}
+    progress = _progress(state, rel, detailed)
     if progress:
         out.append('Progress so far:')
         out += progress
     changed = files_changed(state)
     if changed:
         out.append('Files changed in this run: ' + ', '.join(changed))
-    last_build = next((e for e in reversed(state.get('entries', [])) if e.get('kind') in ('build', 'revise')), None)
     if last_build and kind != 'build':
         out.append('Last builder handoff (%s): %s' % (os.path.normpath(rel + '/' + last_build['file']) if last_build.get('file') else 'saved reply',
                                                     _block(last_build.get('prose'))))
     if patch:
         out.append('Diff of the latest build: ' + patch)
-    review = open_defects(state)
     if review:
         out.append('OPEN DEFECTS from the %s (#%s), unresolved until a later build answers them:' % (review['kind'], review['n']))
         out.append(_block(review.get('prose')))

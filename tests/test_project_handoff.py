@@ -58,6 +58,22 @@ class ProjectHandoffTests(unittest.TestCase):
         path.write_text('unverified change')
         self.assertEqual(handoff.select(self.root)['kind'],'saved-state')
 
+    def test_new_run_gets_continuation_and_keeps_full_snapshot(self):
+        folder,_ = self.completed(report=False)
+        path = self.root / 'summary.md'
+        path.write_text('# Summary\nLong review history.\n## Suggested next-run prompt\n'
+                        'Check the four remaining files.\n### Evidence\nSee results.csv.\n## Sources\nFull source index.')
+        broker.event(folder, 'completion_summary', status='ready', path=str(path),
+                     sha256=hashlib.sha256(path.read_bytes()).hexdigest(), version=1)
+        state = {'id': 'new'}
+        record = handoff.attach(self.root, self.root/'.duo/new', state)
+        brief = handoff.prompt(state)
+        self.assertIn('Check the four remaining files.', brief)
+        self.assertIn('See results.csv.', brief)
+        self.assertNotIn('Long review history.', brief)
+        self.assertNotIn('Full source index.', brief)
+        self.assertEqual(Path(record['snapshot']).read_bytes(), path.read_bytes())
+
     def test_no_prior_run_does_not_create_context(self):
         target=self.root/'.duo/new'
         self.assertIsNone(handoff.attach(self.root,target,{'id':'new'}));self.assertFalse(target.exists())

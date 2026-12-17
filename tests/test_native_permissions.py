@@ -42,11 +42,26 @@ class NativePermissionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             cmd = agents.guarded_command("codex", "codex --sandbox workspace-write --ask-for-approval on-request", folder)
             self.assertIn("--sandbox workspace-write --ask-for-approval on-request", cmd)
-            self.assertNotIn("network_access", cmd)
+            self.assertIn("sandbox_workspace_write.network_access=true", cmd)
             self.assertNotIn("network_proxy", cmd)
             cmd = agents.guarded_command("codex", "codex -c sandbox_workspace_write.network_access=false", folder)
             self.assertIn("sandbox_workspace_write.network_access=false", cmd)
             self.assertNotIn("sandbox_workspace_write.network_access=true", cmd)
+
+    def test_explicit_codex_config_and_profiles_take_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, project = root / "codex", root / "project"
+            home.mkdir()
+            (project / ".codex").mkdir(parents=True)
+            with mock.patch.object(agents, "CODEX_HOME", home):
+                for path in (home / "config.toml", project / ".codex/config.toml"):
+                    path.write_text("[sandbox_workspace_write]\nnetwork_access=false\n")
+                    self.assertNotIn("network_access=true", agents.guarded_command("codex", "codex", project))
+                    path.unlink()
+                for flag in ("--profile offline", "--permission-profile restricted", "-P restricted",
+                             "--sandbox read-only", "-s read-only", "--sandbox=read-only"):
+                    self.assertNotIn("network_access=true", agents.guarded_command("codex", "codex " + flag, project))
 
     def test_saved_claude_default_is_removed_but_custom_settings_remain(self):
         import json

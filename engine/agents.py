@@ -3,6 +3,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import tomllib
 import json
 import sys
 from dataclasses import dataclass, asdict
@@ -65,7 +66,7 @@ def codex_env():
 def _codex_position(words, start):
     """First positional argument, excluding option values and environment assignments."""
     value_flags = {"-c", "--config", "--enable", "--disable", "-m", "--model", "-p", "--profile",
-                   "-s", "--sandbox", "-a", "--ask-for-approval", "-C", "--cd", "--add-dir",
+                   "-s", "--sandbox", "-P", "--permission-profile", "-a", "--ask-for-approval", "-C", "--cd", "--add-dir",
                    "--remote", "--remote-auth-token-env", "-i", "--image", "-o", "--output-last-message",
                    "--output-schema", "--thread-source", "--color", "--cyber-access-program"}
     n = start + 1
@@ -77,6 +78,38 @@ def _codex_position(words, start):
         else:
             return n
     return len(words)
+
+
+def _default_codex_network(args, workspace):
+    """Supply a worker-only default when no launch or config layer selects network permissions."""
+    policy_options = ("--profile", "--permission-profile", "--cd")
+    policy_keys = {"sandbox_workspace_write", "network_proxy", "default_permissions", "permissions", "profile"}
+    # Read-only helpers (questions, reviews) never receive a network grant.
+    if any(word in ("--sandbox=read-only", "-sread-only") or
+           (word in ("--sandbox", "-s") and nxt == "read-only") for word, nxt in zip(args, [*args[1:], None])):
+        return False
+    for word in args:
+        if word.split("=", 1)[0] in policy_options or word.startswith(("-p", "-P", "-C")):
+            return False
+        key = word.removeprefix("--config=").removeprefix("-c").partition("=")[0].strip()
+        if key.split(".", 1)[0] in policy_keys:
+            return False
+    root = Path(workspace).resolve()
+    paths = [Path("/etc/codex/config.toml"), CODEX_HOME / "config.toml"]
+    paths.extend(folder / ".codex/config.toml" for folder in (root, *root.parents))
+    for path in paths:
+        try:
+            with path.open("rb") as stream:
+                settings = tomllib.load(stream)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return False
+        sandbox = settings.get("sandbox_workspace_write", {})
+        if (settings.keys() & (policy_keys - {"sandbox_workspace_write"}) or
+                not isinstance(sandbox, dict) or "network_access" in sandbox):
+            return False
+    return True
 
 
 def guarded_command(agent_id, cmd, workspace, container=None):
@@ -133,6 +166,9 @@ def guarded_command(agent_id, cmd, workspace, container=None):
         nested = _codex_position(words, pos) if action == "exec" else len(words)
         if nested < len(words) and words[nested] in ("resume", "fork", "review"):
             raise ValueError("Duo cannot resume or fork a saved Codex thread")
+        if _default_codex_network(args, workspace):
+            words[i + 1:i + 1] = ["-c", "sandbox_workspace_write.network_access=true"]
+            pos += 2
         words += ["-c", 'history.persistence="none"']
         if action == "exec":
             if "--ephemeral" not in words:

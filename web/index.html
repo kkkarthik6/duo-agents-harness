@@ -134,6 +134,10 @@ main > .start, main > .home { grid-row: 1 / -1; min-height: 0; }
 .dot.waiting { background: var(--signal); }
 .dot.done { background: var(--good); } .dot.error { background: var(--bad); }
 .statustext { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.statusbar { max-height: min(40vh, 20rem); overflow-y: auto; }
+.goal-status { margin-top: 2px; }
+.goal-status summary { cursor: pointer; }
+.goal-status p { margin: 6px 0; }
 .statustext b { font-weight: 600; }
 .ctl { display: flex; gap: 6px; }
 .btn { border: 1px solid var(--rule); background: var(--raised); border-radius: var(--r-s); padding: 5px 11px; font-size: 13px; }
@@ -300,6 +304,7 @@ main > .start, main > .home { grid-row: 1 / -1; min-height: 0; }
 .cyc { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 99px; background: var(--ink); color: var(--panel); margin-right: 6px; }
 .group { margin: 0 0 12px; } .group > h3 { font-size: 12px; font-weight: 600; color: var(--quiet); margin: 0 8px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side .filter { width: 100%; border: 1px solid var(--rule); border-radius: var(--r-s); background: var(--raised); padding: 6px 9px; margin-bottom: 10px; font-size: 13px; }
+.sess .contribution-preview { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .sess .m b { font-weight: 600; color: var(--signal-ink); background: color-mix(in srgb, var(--signal) 55%, transparent); padding: 0 5px; border-radius: 4px; }
 .resume-card { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border: 1.5px solid var(--ink); border-radius: var(--r-m); background: var(--raised); margin-bottom: 26px; }
 .resume-card div { flex: 1; min-width: 0; } .resume-card b { display: block; font: 500 16px/1.3 var(--serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -506,7 +511,7 @@ main { grid-template-columns:minmax(0,1fr); }
   <main id="main">
     <div class="statusbar" id="statusbar">
       <span class="dot" id="sdot"></span>
-      <span class="statustext" id="stext">No session yet</span>
+      <div class="statustext" id="stext">No session yet</div>
       <span class="ctl" id="ctl"></span>
     </div>
     <div class="progress" id="progress" hidden><i id="progressFill"></i></div><div class="progress-label" id="progressLabel" hidden></div>
@@ -536,7 +541,7 @@ window.addEventListener('unhandledrejection',event=>recordUIError(event.reason))
 </script>
 <script type="module">
 import {createNotificationCenter} from '/notifications.js';
-import {imageGallery, renderTaskMap, runCostLabel} from '/task-map.js';
+import {imageGallery, renderTaskMap, reportedActivity, stageHighlights, runCostLabel} from '/task-map.js';
 import {createEvidenceCard} from '/research-evidence.js';
 const $ = s => document.querySelector(s);
 let noticeStorage = null;
@@ -717,6 +722,19 @@ function renderErrorCard(s) {
     ]});
 }
 
+function reviewActions(s) {
+  if (!s.stop_reason?.retry_guard) return "";
+  const verify = s.stop_reason.review_turn ? '<button class="btn primary" data-review-action="verify">Override finding and verify</button>' : "";
+  return verify + ' <button class="btn" data-review-action="retry">Retry build</button>';
+}
+function wireReviewActions(root, s) {
+  for (const button of root.querySelectorAll('[data-review-action]')) button.onclick = async () => {
+    button.disabled = true;
+    try { await continueRun(s.id, s.stop_reason.rule, button.dataset.reviewAction === "verify" ? s.stop_reason.review_turn : undefined); }
+    finally { button.disabled = false; }
+  };
+}
+
 function renderStatus(s) {
   const dot = $("#sdot"); dot.className = "dot " + (s ? (s.paused && s.status === "running" ? "paused" : s.status) : "");
   if (!s) { $("#stext").textContent = "No session yet"; $("#ctl").innerHTML = ""; return; }
@@ -724,22 +742,45 @@ function renderStatus(s) {
     done: "Done", stopped: "Stopped", error: "Problem"}[s.status] || s.status;
   const stopSteps = s.stop_reason?.steps?.length ? `<ol class="stopsteps">${s.stop_reason.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol>` : (s.stop_reason ? `<p class="hint">${esc(s.stop_reason.next)}</p>` : "");
   const stopWho = s.stop_reason && "needs_you" in s.stop_reason ? `<p class="hint"><b>${s.stop_reason.needs_you ? "Needs you" : "Nothing needed from you"}</b></p>` : "";
-  const why = s.stop_reason ? `<details class="stopwhy" ${s.stop_reason.steps?.length ? "open" : ""}><summary>${esc(s.stop_reason.rule)}</summary>${stopWho}<p>${esc(s.stop_reason.why)}</p>${stopSteps}</details>` : "";
+  const retryGuard = s.stop_reason?.retry_guard;
+  const retryButton = reviewActions(s);
+  const why = s.stop_reason ? `<details class="stopwhy" ${s.stop_reason.next || s.stop_reason.steps?.length ? "open" : ""}><summary>${esc(s.stop_reason.rule)}</summary>${stopWho}<p>${esc(s.stop_reason.why)}</p>${stopSteps}${retryButton}</details>` : "";
   const ck = s.checklist || [];
   const ckText = ck.length ? `  <span class="hint">Checklist: ${ck.filter(i => i.done).length} of ${ck.length} done.</span>` : "";
-  $("#stext").innerHTML = `<b>${esc(word)}</b>  ${s.stop_reason ? "" : esc(s.detail || "")}${why}${ckText}${s.sandbox_on ? `  <span class="hint">Docker sandbox ${s.sandbox_ready ? "ready" : "starting"}</span>` : ""}${["deep", "verify"].includes(s.phase) && ["running", "paused"].includes(s.status) ? `  <span class="hint">round ${s.round} of ${s.max_rounds}</span>` : ""}`;
-  if (s.goal) {
-    const goalStatus = document.createElement('span');
-    goalStatus.className = 'hint';
-    goalStatus.textContent = ` Goal: ${s.goal.status}. Cycles: ${(s.goal.cycles || []).length}. ${s.goal.reason || ''}`;
-    $('#stext').append(goalStatus);
+  const statusHtml = `<b>${esc(word)}</b>  ${s.stop_reason ? "" : esc(s.detail || "")}${why}${ckText}${s.sandbox_on ? `  <span class="hint">Docker sandbox ${s.sandbox_ready ? "ready" : "starting"}</span>` : ""}${["deep", "verify"].includes(s.phase) && ["running", "paused"].includes(s.status) ? `  <span class="hint">round ${s.round} of ${s.max_rounds}</span>` : ""}`;
+  const status = $("#stext");
+  let headline = status.querySelector(".status-headline");
+  if (!headline || status.dataset.run !== s.id) {
+    headline = document.createElement("div");
+    headline.className = "status-headline";
+    status.replaceChildren(headline);
+    status.dataset.run = s.id;
   }
+  if (headline.dataset.html !== statusHtml) {
+    headline.innerHTML = statusHtml;
+    headline.dataset.html = statusHtml;
+    if (retryGuard) wireReviewActions(headline, s);
+  }
+  const goal = s.goal;
+  const caption = goal ? `Goal: ${goal.status}. Cycles: ${(goal.cycles || []).length}.` : "";
+  const goalHtml = goal?.reason
+    ? `<details class="goal-status hint"><summary>${esc(caption)} Assessment</summary><p>${esc(goal.reason)}</p></details>`
+    : goal ? `<div class="goal-status hint">${esc(caption)}</div>` : "";
+  if (headline.dataset.goal !== goalHtml) {
+    const previous = status.querySelector(".goal-status");
+    const open = previous?.open;
+    previous?.remove();
+    headline.insertAdjacentHTML("afterend", goalHtml);
+    if (open && goal?.reason) status.querySelector(".goal-status").open = true;
+    headline.dataset.goal = goalHtml;
+  }
+  status.querySelector(".research-evidence")?.remove();
   const evidenceCard = createEvidenceCard(s);
   if (evidenceCard) $("#stext").append(evidenceCard);
   renderProgress(s);
   renderErrorCard(s);
   const b = [];
-  if ((!ACTIVE.includes(s.status) || (past && !s.managed)) && s.status !== "done") b.push(["continue", "Continue", "primary"]);
+  if ((!ACTIVE.includes(s.status) || (past && !s.managed)) && s.status !== "done" && !retryGuard) b.push(["continue", "Continue", "primary"]);
   if (past) {
     $("#ctl").innerHTML = b.map(x => `<button class="btn ${x[2] || ""}" data-act="${x[0]}">${x[1]}</button>`).join("");
     $("#ctl").querySelector("[data-act=continue]")?.addEventListener("click", () => continueRun(s.id));
@@ -747,9 +788,9 @@ function renderStatus(s) {
   }
   const active = ACTIVE.includes(s.status);
   for (const a of s.dead ?? []) b.push(["restart:" + a, "Restart " + labelOf(a), "primary"]);
-  if (s.status === "booting" || (s.status === "waiting" && !(s.dead ?? []).length)) b.push(["ready", "Agents are ready"]);
+  if (s.status === "booting" || (s.status === "waiting" && !s.paused && !(s.dead ?? []).length)) b.push(["ready", "Agents are ready"]);
   if (active && !s.paused) b.push(["pause", "Pause"]);
-  if (s.paused) b.push(["resume", "Resume", "primary"]);
+  if (s.paused && !retryGuard) b.push(["resume", "Resume", "primary"]);
   if (s.pending?.length && s.status === "running") b.push(["nudge", "Nudge"], ["skip", "Skip turn"]);
   if (s.status === "done" && !s.verify_passed && s.chosen) b.push(["more", "One more round"]);
   if (active) b.push(["stop", "Stop", "danger"]);
@@ -768,9 +809,9 @@ function renderStatus(s) {
 
 /* ---------------- continue and add to runs ---------------- */
 function otherRunActive(id) { const L = live?.session; return L && L.id !== id && ACTIVE.includes(L.status); }
-async function continueRun(id) {
+async function continueRun(id, retryGuard, reviewTurn) {
   saveRunDraft();
-  await api("/api/continue", {id}); live=await api('/api/state'); past = null; sel = null; rowCache.clear(); lastInsKey = "";
+  await api("/api/continue", {id, retry_guard:retryGuard, review_turn:reviewTurn}); live=await api('/api/state'); past = null; sel = null; rowCache.clear(); lastInsKey = "";
   restoreRunDraft();
   toast("Starting the agents. They catch up from the run's memory."); refresh(); loadSessions();
 }
@@ -941,7 +982,12 @@ function renderTimeline(s) {
   for (const question of runQuestions(s)) items.push({key:'question:'+s.id+':'+question.id,html:questionCard(question,s)});
   const conversations=[...(s.helper || []).map((h,i)=>({...h,id:'legacy-'+i,status:h.a?'answered':'legacy-interrupted'})),...(s.conversation || [])];
   for(const h of conversations) items.push({key:'conversation:'+s.id+':'+h.id,html:`<section class="question-card"><h3>You asked</h3><div class="prose">${md(h.q)}</div><h4>${esc(h.provider || 'Agent')}</h4>${h.a ? `<div class="prose">${md(h.a)}</div>` : `<p class="hint">${h.status==='queued'?'Question queued.':h.status==='working'?'Preparing an answer…':'The answer did not finish. Send the question again or use Retry answer below.'}</p>`}${['failed','interrupted'].includes(h.status)?`<button type="button" class="btn" data-chat-retry="${esc(h.id)}">Retry answer</button>`:''}</section>`});
+  if (s.stop_reason?.retry_guard) {
+    items.push({key:'review-pause:'+JSON.stringify([s.id,s.round,s.stop_reason]), html:
+      `<section class="question-card"><h3>Build paused · decision needed</h3><p>${esc(s.stop_reason.why)}</p>${reviewActions(s)}</section>`});
+  }
   patchList(tl, items);
+  if (s.stop_reason?.retry_guard) wireReviewActions(tl, s);
   tl.querySelectorAll('[data-chat-retry]').forEach(button=>button.onclick=async()=>{await api('/api/ask',{run_id:s.id,retry_id:button.dataset.chatRetry});await refreshConversation(s.id);});
   if (near) tl.scrollTo({top: tl.scrollHeight, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
 }
@@ -953,6 +999,13 @@ function renderRunMap(s) {
     (s?.goal?.status === 'active' && s.goal.next_action) ||
     (lastReview ? lastReview.review_next : s?.planned_current_goal);
   renderTaskMap($("#taskmap-root"), s?.broker || {nodes:[]}, {
+    plan:s?.plan_overview, references:s?.reference_labels,
+    stageReplies:(s?.entries || []).filter(e => e.file && e.task_id).map(e => ({
+      n:e.n, time:e.time, kind:e.kind, task:e.task_id, file:e.file, result:(e.summary || e.prose || '').slice(0,2400),
+      highlights:stageHighlights(e.prose || e.summary || ''), verdict:e.verdict, invalid:e.invalid, activity:reportedActivity(e.prose || e.summary || '')
+    })),
+    pendingActivity:(s?.pending || []).map(p=>({n:p.n,task:p.broker_task_id || p.task_id,now:p.now})),
+    turnModels:Object.fromEntries((s?.tokens || []).filter(t=>t.model && t.attempts === 1).map(t=>[t.n,t.model])),
     globalGoal:s?.task,
     goalUpdates:(s?.entries || []).filter(e => e.kind === 'followup' && e.author === 'human').map(e => e.prose),
     currentGoal:s?.status === 'running' ? currentGoal : '',
@@ -1225,7 +1278,11 @@ async function showStart(seed = '', workspace = null) {
     if (!startForm.agents.length) return toast("Pick at least one agent.");
     const body = {task, agents: startForm.agents, task_type: startForm.task_type, mode: startForm.mode, max_rounds: +$("#rounds").value,
       project: $('#project').value==='@workspace'?'':$("#project").value, workspace:$('#project').selectedOptions[0]?.dataset.workspace || null, project_name: $("#pname").value.trim()};
-    await api("/api/start", body); live=await api('/api/state'); past=null; leaveStart(); restoreRunDraft(); loadSessions(); toast("Starting this run's agents");
+    const button = ev.currentTarget.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    button.disabled = true;
+    try { await api("/api/start", body); } finally { button.disabled = false; }
+    live=await api('/api/state'); past=null; leaveStart(); restoreRunDraft(); loadSessions(); toast("Starting this run's agents");
   };
 }
 /* ---------------- home: your features' home panels ---------------- */
@@ -1280,7 +1337,7 @@ function leaveStart() {
   view = "auto";
   if (location.hash) history.replaceState(null, "", location.pathname);
   document.querySelectorAll(".fnav").forEach(x => x.classList.remove("on"));
-  $("#main").innerHTML = `<div class="statusbar" id="statusbar"><span class="dot" id="sdot"></span><span class="statustext" id="stext"></span><span class="ctl" id="ctl"></span></div><div class="progress" id="progress" hidden><i id="progressFill"></i></div><div class="progress-label" id="progressLabel" hidden></div>
+  $("#main").innerHTML = `<div class="statusbar" id="statusbar"><span class="dot" id="sdot"></span><div class="statustext" id="stext"></div><span class="ctl" id="ctl"></span></div><div class="progress" id="progress" hidden><i id="progressFill"></i></div><div class="progress-label" id="progressLabel" hidden></div>
     <div id="runPanes" role="tablist" aria-label="Run views"><button class="btn" id="taskmap-tab" role="tab" aria-controls="taskmap-pane" data-run-pane="map">Task map</button><button class="btn" id="chat-tab" role="tab" aria-controls="timeline" data-run-pane="chat">Chat</button><button class="btn" id="summary-tab" role="tab" aria-controls="summary-pane" data-run-pane="summary">Summary</button></div>
     <section id="taskmap-pane" role="tabpanel" aria-labelledby="taskmap-tab" tabindex="0"><section id="taskmap-root" aria-label="Task map"></section></section>
     <div class="timeline" id="timeline" role="tabpanel" aria-labelledby="chat-tab" tabindex="0"></div>
@@ -1315,7 +1372,7 @@ async function loadSessions() {
   const groups = new Map();
   for (const x of shown) { const k = x.project ?? "Other"; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
   const row = x => `<div class="sessrow"><button class="sess ${x.id === cur ? "on" : ""}" data-id="${esc(x.id)}">
-    <span class="t">${esc(x.title)}</span>${x.contribution ? `<span class="m">${esc(x.contribution)}</span>` : ''}<span class="m">${esc(x.created.slice(5, 16).replace("T", " "))}   ${x.status === "stopped" || x.status === "error" ? "<b>unfinished</b>" : esc(STATUS_WORD[x.status] ?? x.status)}${x.decisions ? "   " + x.decisions + " decision" + (x.decisions > 1 ? "s" : "") : ""}</span></button><button class="sessdel" data-del="${esc(x.id)}" aria-label="Delete this run" title="Delete this run">✕</button></div>`;
+    <span class="t">${esc(x.title)}</span>${x.contribution ? `<span class="m contribution-preview">${esc(x.contribution)}</span>` : ''}<span class="m">${esc(x.created.slice(5, 16).replace("T", " "))}   ${x.status === "stopped" || x.status === "error" ? "<b>unfinished</b>" : esc(STATUS_WORD[x.status] ?? x.status)}${x.decisions ? "   " + x.decisions + " decision" + (x.decisions > 1 ? "s" : "") : ""}</span></button><button class="sessdel" data-del="${esc(x.id)}" aria-label="Delete this run" title="Delete this run">✕</button></div>`;
   $("#sessions").innerHTML = (list.length >= 10 ? `<input class="filter" id="sessFilter" placeholder="Filter runs" value="${esc(sessFilter)}">` : "") +
     `<p class="hint" style="margin:8px">${(live?.runs || []).filter(r=>ACTIVE.includes(r.status)).length} active · limit ${live?.max_active_runs || 4}. Separate projects can run together.</p>` +
     (shown.length ? [...groups].map(([p, xs]) => `<div class="group"><h3>${esc(p)}</h3>${xs.map(row).join("")}</div>`).join("")
@@ -1383,7 +1440,7 @@ function refresh() {
   if (!past && fresh.length && !isTextEditingTarget(document.activeElement)) { for(const q of fresh) surfacedQuestions.add(q.runId+':'+q.id); setRunPane('chat'); }
   renderHeader(s); renderStatus(s); renderTimeline(s); renderRunMap(s); renderInspector(s); renderAlerts(s); renderBadges(live?.personal);
   renderSummaryDocument(s);
-  const count=runQuestions(s).filter(q=>q.open).length; $('#chat-tab').textContent=count ? `Chat (${count})` : 'Chat';
+  const count=runQuestions(s).filter(q=>q.open).length + (s?.stop_reason?.retry_guard ? 1 : 0); $('#chat-tab').textContent=count ? `Chat (${count})` : 'Chat';
   if(!past && fresh.length && !isTextEditingTarget(document.activeElement)) queueMicrotask(()=>[...document.querySelectorAll('.question-card[data-open="true"]')].find(card=>card.dataset.questionKey===s.id+':'+fresh[0].id)?.scrollIntoView({block:'nearest'}));
   applyRunPane();
   renderComposerState(s);
@@ -1590,6 +1647,7 @@ async function openSheet(kind) {
     sh.innerHTML = `<div class="sh-head"><h3>Run settings</h3>${close}</div><div class="sh-body">
       <p class="hint">Changes apply from the next turn. Native CLIs handle tool permissions.</p>
       ${['staged', 'roles'].includes(s.workflow) ? '<p class="hint">' + (s.workflow === 'roles' ? 'Large planner → medium plan reviewer → small coder → separate small code reviewer.' : 'Independent assessments, then build and review. No fixed discussion rounds.') + '</p>' : `<label class="field"><span>Lead–Challenger exchanges (0 disables)</span><input type="number" id="stPlanRounds" min="0" max="10" value="${s.plan_discussion?.rounds ?? s.plan_challenge_rounds ?? 3}"></label>`}
+      <label class="field"><span>Plan reviews</span><input type="number" id="stPlanReviews" min="1" max="100" value="${s.max_plan_reviews ?? Math.min(2,s.max_rounds)}"></label>
       <label class="field"><span>Build rounds</span><input type="number" id="stRounds" min="1" max="100" value="${s.max_rounds}"></label>
       <label class="field"><span>When should Duo ask you?</span><select id="stDecisionMode">${opt([['big','Important choices'],['always','Every ranked choice'],['auto','Let agents choose']],s.mode)}</select></label>
       <label class="field"><span>Docker sandbox</span><select id="stBox">${opt([["off", "Off"], ["on", "On for this runtime"]], s.sandbox_on ? "on" : "off")}</select></label>
@@ -1599,7 +1657,7 @@ async function openSheet(kind) {
       <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn primary" id="stSave">Save</button></div></div>`;
     sh.showModal();
     $("#stSave").onclick = async () => {
-      const body = {mode: $('#stDecisionMode').value, max_rounds: +$("#stRounds").value, sandbox: $("#stBox").value,
+      const body = {mode: $('#stDecisionMode').value, max_plan_reviews: +$('#stPlanReviews').value, max_rounds: +$("#stRounds").value, sandbox: $("#stBox").value,
         roles: {builder: $("#stBuilder").value, critic: $("#stCritic").value}};
       if ($("#stPlanRounds")) body.plan_challenge_rounds = +$("#stPlanRounds").value;
       try { const r = await api("/api/settings", body); toast(r.relaunched ? "Saved. Restarting the agents." : "Saved. Applies from the next turn."); sh.close(); }
@@ -1744,6 +1802,8 @@ function route() {
   const h = location.hash;
   if (h === "#/new") return showStart();
   if (h === "#/features") return showFeatures();
+  const runLink = /^#\/run\/([^/]+)(?:\/(map|chat|summary))?$/.exec(h);
+  if (runLink) return openSavedRun(decodeURIComponent(runLink[1]), runLink[2] || 'chat').catch(error => toast(error.message));
   const m = /^#\/f\/([^/]+)\/(.+)$/.exec(h);
   if (m) return DuoComponents.openPage("f:" + m[1] + ":" + m[2]);
   return showHome();

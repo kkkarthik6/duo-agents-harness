@@ -28,6 +28,8 @@ def app_version():
 
 
 class Engine(RunPool):
+    start_lock = threading.Lock()
+
     def __init__(self, agents=None, tick=True, home=None, user_dir=None):
         self.discovery_enabled = agents is None
         self.agents_checked_at = time.time()
@@ -202,10 +204,31 @@ class Engine(RunPool):
         self.ensure_room(s.ws, sid)
         return s
 
-    def continue_run(self, sid, force=False, keep_workers=False):
+    def continue_run(self, sid, force=False, keep_workers=False, retry_guard=None, review_turn=None):
         """Continue any run: start its agents again and finish its open turns."""
         with session.LOCK:
             s = self._open(sid, force)
+            if retry_guard is not None or review_turn is not None:
+                reason = s.stop_reason() or {}
+                if (not reason.get("retry_guard") or retry_guard != reason["rule"] or keep_workers
+                        or (review_turn is not None and review_turn != reason.get("review_turn"))):
+                    raise ValueError("This pause has changed. Check the current run status.")
+                if sid in self.managed() and s.panes_alive():
+                    s.control("resume")
+                    s.st.update(status="running", detail="You requested another build attempt.")
+                else:
+                    s.resume()
+                if reason["rule"] == "No-progress guard" and s.st.get("deep_step") == "build":
+                    s.st["ready_for_review"] = False
+                message = "Requested another build attempt after %s." % reason["rule"]
+                if review_turn is not None:
+                    s.st["verify_after_override"] = True
+                    message = "Overrode review %s and requested verification. Finding: %s" % (review_turn, reason["why"])
+                    s.st["detail"] = "You requested verification of the current work."
+                s.add_entry("human", s.st["phase"], "message", message)
+                s.save()
+                self.session = self.sessions[sid] = s
+                return
             if (sid in self.managed() and s.st['status'] in session.ACTIVE
                     and not s.st.get('paused') and not s.st.get('stop')
                     and s.st['status'] != 'paused'):
@@ -250,8 +273,28 @@ class Engine(RunPool):
             time.sleep(1)
 
     def start(self, b):
-        self.refresh_agents(force=True)
+        # Serialize admission, not the tick loop. A second POST must not pay for routing.
+        with self.start_lock:
+            return self._start_once(b)
+
+    def _start_once(self, b):
         task = str(b.get("task", "")).strip() or _fail("Write a task first.")
+        if b.get("project") or b.get("workspace"):
+            folder = config.root() / b["project"] if b.get("project") else Path(b["workspace"])
+            target = ["existing", str(folder.expanduser().resolve())]
+        else:
+            target = ["new", str(config.root().resolve()), b.get("project_name") or session.slugify(task, 40)]
+        with session.LOCK:
+            for current in self.managed().values():
+                st = current.st
+                if st["status"] not in session.ACTIVE or st.get("task") != task:
+                    continue
+                legacy_folder = str(config.root() / target[2]) if target[0] == "new" else target[1]
+                if (st.get("start_target") == target or
+                        ((target[0] == "existing" or "start_target" not in st) and st.get("workspace") == legacy_folder)):
+                    self.session = current
+                    return current
+        self.refresh_agents(force=True)
         chosen = [a for a in self.agents if not b.get("agents") or a.id in b["agents"]]
         route = initial_planning.select(task, chosen[:3], b.get("task_type"))
         with session.LOCK:
@@ -276,6 +319,8 @@ class Engine(RunPool):
                 workspace=b.get("workspace") or None, mode=b.get("mode") or None,
                 task_type=b.get("task_type") or None, max_rounds=b.get("max_rounds") or None,
                 approvals=b.get("approvals") or "auto", sandbox_on=box)
+            self.session.st['start_target'] = target
+            self.session.save()
             self.sessions[self.session.st['id']] = self.session
             return self.session
 
@@ -567,7 +612,7 @@ def make_server(port, engine):
                     return
                 if u.path in ("/api/resume", "/api/continue"):
                     sid = b.get('id') or engine.request_run(b.get('run_id')).st['id']
-                    engine.continue_run(sid, bool(b.get("force")), bool(b.get("keep_workers")))
+                    engine.continue_run(sid, bool(b.get("force")), bool(b.get("keep_workers")), b.get("retry_guard"), b.get("review_turn"))
                     self._send(200, {"ok": True})
                     return
                 if u.path == "/api/followup":

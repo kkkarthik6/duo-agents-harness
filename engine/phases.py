@@ -76,8 +76,12 @@ def next_turns(state):
             state["role_plan_step"] = "review"
             return [Turn(roles["challenger"], "frame", "plan_review")]
         if state.get("plan_verdict") != "APPROVED":
-            state["plan_review_rounds"] = state.get("plan_review_rounds", 0) + 1
-            if state["plan_review_rounds"] >= state["max_rounds"]:
+            # Count distinct reviews, including when a stopped run is resumed.
+            review_id = state.get("last_plan_review_id")
+            if not review_id or review_id != state.get("counted_plan_review_id"):
+                state["plan_review_rounds"] = state.get("plan_review_rounds", 0) + 1
+                state["counted_plan_review_id"] = review_id
+            if state["plan_review_rounds"] >= state.get("max_plan_reviews", min(2, state["max_rounds"])):
                 return "stalled"
             state["role_plan_step"] = "draft"
             return [Turn(roles["lead"], "frame", "exchange")]
@@ -107,9 +111,10 @@ def next_turns(state):
         g = state.pop("gate_result", None)
         if g is None:
             return "gate:smoke"
+        verify_override = state.pop("verify_after_override", False)
         if g["ok"]:
             state["smoke_ok"] = True
-            if relay.required(state, 'verify'):
+            if verify_override or relay.required(state, 'verify'):
                 state['phase'] = 'verify'
                 return [Turn(roles['verifier'], 'verify', 'verify', [state['chosen']])]
             if relay.required(state, 'security'):
@@ -137,6 +142,13 @@ def next_turns(state):
                 return "done"
             return _deep(state, "critique")
         state["review_exchanges"] = state.get("review_exchanges", 0) + 1
+        if state.get("verify_after_override"):
+            if state.get("sandbox_on") and not state.get("smoke_ok"):
+                state["phase"] = "smoke"
+                return "gate:smoke"
+            state.pop("verify_after_override")
+            state["phase"] = "verify"
+            return [Turn(roles["verifier"], "verify", "verify", [state["chosen"]])]
         if state.get("last_verdict") == "APPROVED":
             if not relay.required(state, 'verify') and not relay.required(state, 'security'):
                 state['verify_passed'] = True
@@ -154,7 +166,11 @@ def next_turns(state):
             return "stalled"
         if state.get("repeat_defect") or repeat_defect.looping(state.get("review_prints", [])):
             state["repeat_defect"] = True
-            return "stalled"
+            action = repeat_defect.independent_next(state)
+            if not action:
+                return "stalled"
+            repeat_defect.reset_after_stop(state)
+            state.update(review_recovery_used=True, independent_build_action=action)
         state["round"] += 1
         return _deep(state, "revise")
     if phase == "verify":

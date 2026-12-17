@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const source = readFileSync(new URL('../web/task-map.js', import.meta.url), 'utf8');
-const { renderTaskMap } = await import('data:text/javascript,' + encodeURIComponent(source));
+const { renderTaskMap, reportedActivity, stageHighlights } = await import('data:text/javascript,' + encodeURIComponent(source));
 
 class Element {
   children = [];
@@ -80,5 +80,48 @@ test('task images appear on their node and in the selected task details', () => 
     renderTaskMap(root, graph, options);
     assert.match(sections()[1].text(), /round-2.png.*Round 2/s);
     assert.equal(all(sections()[1]).find(el => el.tag === 'img').src, options.buildShots[0].url);
+  } finally { delete globalThis.document; }
+});
+
+test('each assignment shows its own input and result, including unfinished work', () => {
+  globalThis.document = {querySelector:()=>({}), createElement:()=>new Element()};
+  try {
+    const root = new Element();
+    const activity = reportedActivity('The worker downloaded source.pdf. No training was run.');
+    const assignments = [
+      {turn:1, role:'build', specification:'Fetch the source paper.', reply:'/run/one.md'},
+      {turn:2, role:'critique', specification:'Review the source notes.', model:'review-model'}
+    ];
+    renderTaskMap(root, {nodes:[{id:'T', title:'Research', assignments}]}, {
+      runId:'example', turnModels:{1:'build-model'}, stageReplies:[
+        {task:'T',n:1,file:'one.md',result:'Saved the paper.',outputs:['source.pdf'],activity}
+      ]
+    });
+    const [current, earlier] = root.text().split('Earlier stages (1)');
+    assert.match(current,/review-model.*Assigned:.*Review the source notes.*No finished reply recorded/s);
+    assert.doesNotMatch(current,/Saved the paper/);
+    assert.match(earlier,/build-model.*Fetch the source.*Saved the paper.*downloaded source.pdf.*No training was run/s);
+  } finally { delete globalThis.document; }
+});
+
+test('stage highlights prefer work and findings over a long file inventory', () => {
+  const report = '# Delivered\n' + '- [Report](report.md)\n'.repeat(200) +
+    '## Changes\n- Mapped all eight fields to sources.\n- Verified 18 claims.\nNext: Independently review the evidence.';
+  assert.deepEqual(stageHighlights(report).map(f=>f.text), [
+    'Mapped all eight fields to sources.', 'Verified 18 claims.', 'Independently review the evidence.'
+  ]);
+  assert.deepEqual(stageHighlights('- Stage input: 18 disputed claims.\n- Stage result: Two need stronger evidence.'),
+    [{label:'input',text:'18 disputed claims.'},{label:'result',text:'Two need stronger evidence.'}]);
+});
+
+test('active stages show progress from the current assignment only', () => {
+  globalThis.document = {querySelector:()=>({}), createElement:()=>new Element()};
+  try {
+    const root = new Element();
+    renderTaskMap(root, {nodes:[{id:'T',assignments:[{turn:9,time:10,specification:'Check the evidence.'}]}],
+      progress:[{node:'T',time:8,text:'Previous turn.'},{node:'T',time:12,text:'Checked six of eight claims.'}]},
+      {runId:'live',pendingActivity:[{n:9,task:'T',now:'Reading the paper.'}]});
+    assert.match(root.text(),/Latest update:.*Checked six of eight claims/s);
+    assert.doesNotMatch(root.text(),/Previous turn|No finished reply/);
   } finally { delete globalThis.document; }
 });

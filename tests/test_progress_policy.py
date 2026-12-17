@@ -112,6 +112,13 @@ class ContributionTests(unittest.TestCase):
         self.assertEqual(notes["review_next"], "Fix ordering.")
         self.assertEqual(task_output.review_notes("REVISE\nOrdering is incorrect."), {})
 
+    def test_markdown_review_outcomes_stop_at_the_next_section(self):
+        from engine import task_output
+        notes = task_output.review_notes("## Outcomes\n- Turn 25 fix: Achieved.\n* Index: Still open.\n"
+                                         "## Optional\n- Source: follow up later.\nNext: Repair the index.")
+        self.assertEqual(notes["review_outcomes"], {"Turn 25 fix": "Achieved.", "Index": "Still open."})
+        self.assertEqual(notes["review_next"], "Repair the index.")
+
     def test_one_blocker_leaves_independent_work_ready(self):
         from engine import build_workflow
         packages = [dict(id=name, depends=deps, requires=[], status=status)

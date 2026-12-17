@@ -1,6 +1,7 @@
 """Terminal adapter for ephemeral agent calls. Conversation context lives only in RAM."""
 import json
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -27,6 +28,25 @@ def add_usage(total, latest):
     return merged
 
 
+def command_action(command):
+    """Describe common operations without publishing command arguments or output."""
+    try:
+        words = shlex.split(command or "")
+        if len(words) >= 3 and Path(words[0]).name in ("sh", "bash", "zsh") and "c" in words[1]:
+            words = shlex.split(words[2])
+    except ValueError:
+        return "Shell command"
+    if not words:
+        return "Shell command"
+    name = Path(words[0]).name
+    if "pytest" in words[:3] or "unittest" in words[:3] or words[:2] == ["npm", "test"]:
+        return "Run tests"
+    return {"rg": "Search project files", "grep": "Search file contents", "find": "Locate files",
+            "ls": "List files", "cat": "Read file contents", "sed": "Process text", "git": "Run Git",
+            "python": "Run Python", "python3": "Run Python", "curl": "Make a network request",
+            "wc": "Count file contents", "head": "Read starting lines", "tail": "Read ending lines"}.get(name, "Shell command")
+
+
 class Worker:
     def __init__(self, command, adapter_id=None):
         if not command:
@@ -49,10 +69,14 @@ class Worker:
         self.seen_model = None
         self.failed = False
         self.broker_task = None
+        self.attempt = None
+        self.tool_names = {}
 
     def configure_broker(self, prompt):
         """Read broker-owned routing metadata without interpreting agent output."""
         self.broker_task = None
+        self.attempt = None
+        self.tool_names = {}
         pointer = re.search(r"DUO assignment: read (.+) and complete the assigned task\.", prompt)
         assignment = Path(pointer.group(1)) if pointer else None
         text = assignment.read_text() if assignment and assignment.is_file() else prompt
@@ -68,6 +92,9 @@ class Worker:
         try:
             record = json.loads(path.read_text())
             self.broker_task = {"run_dir": str(path.parents[2]), "task_id": record["id"]}
+            assignments = record.get("assignments") or []
+            if assignments:
+                self.attempt = assignments[-1].get("attempt")
             archive = broker.paths(self.broker_task["run_dir"], record["id"])[1].with_name("worker-context.jsonl")
             broker._append(archive, {"assignment": prompt, "previous_context": self.history})
         except (OSError, ValueError, KeyError) as failure:
@@ -117,7 +144,46 @@ class Worker:
         print(agent_failures.MARKER + json.dumps(agent_failures.classify(event)), flush=True)
         print("Agent call failed before completing the assigned task.", flush=True)
 
+    def observe_tools(self, event):
+        if not self.broker_task or not self.attempt:
+            return
+        def record(action, status):
+            broker.event(self.broker_task["run_dir"], "worker_action", self.broker_task["task_id"],
+                         attempt=self.attempt, actor=self.provider, action=action, status=status)
+        kind = event.get("type")
+        if self.provider == "claude" and kind in ("assistant", "user"):
+            for block in event.get("message", {}).get("content", []):
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use":
+                    name = str(block.get("name") or "Tool")
+                    target = (block.get("input") or {}).get("file_path") if name in ("Read", "Edit", "Write") else None
+                    action = name + (" " + Path(target).name if isinstance(target, str) and target else "")
+                    self.tool_names[block.get("id")] = action[:160]
+                    record(action[:160], "started")
+                elif block.get("type") == "tool_result":
+                    action = self.tool_names.pop(block.get("tool_use_id"), None)
+                    if action:
+                        record(action, "failed" if block.get("is_error") else "finished")
+        elif self.provider == "codex" and kind in ("item.started", "item.completed"):
+            item = event.get("item", {})
+            tool = item.get("type")
+            actions = {"command_execution": "Shell command", "web_search": "Web search",
+                       "mcp_tool_call": str(item.get("tool") or "Connected tool"), "file_change": "Edit project files"}
+            if tool in actions:
+                action = command_action(item.get("command")) if tool == "command_execution" else actions[tool]
+                if tool == "file_change":
+                    names = [Path(c["path"]).name for c in item.get("changes", []) if c.get("path")]
+                    if names:
+                        action += " · " + ", ".join(names[:3])
+                failed = item.get("status") == "failed" or item.get("exit_code") not in (None, 0)
+                record(action[:160], "started" if kind == "item.started" else "failed" if failed else "finished")
+
     def event(self, event, replies):
+        try:
+            self.observe_tools(event)
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            print("Could not record tool activity: " + str(error), file=sys.stderr, flush=True)
         for operation, value in self.adapter.events(event):
             if operation == 'model' and value:
                 self.seen_model = value

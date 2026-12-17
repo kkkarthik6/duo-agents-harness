@@ -155,6 +155,13 @@ def _source_fingerprint(ws):
 class Session:
     def __init__(self, st):
         self.st = st
+        for entry in st.get("entries", []):
+            if entry.get("kind") == "critique" and not entry.get("review_outcomes"):
+                notes = task_output.review_notes(entry.get("prose") or entry.get("summary") or "")
+                if notes.get("review_outcomes"):
+                    entry["review_outcomes"] = notes["review_outcomes"]
+                    if notes.get("review_next") and not entry.get("review_next"):
+                        entry["review_next"] = notes["review_next"]
         self._runtime = Counter(st)
         self._boot_prev = {}
         self._last_answer = {}
@@ -163,6 +170,7 @@ class Session:
         broker.migrate_saved_failure(self.dir, st)
         broker.prepare_historical_documents(self.dir, self.ws, st)
         broker.import_saved_questions(self.dir,self.ws,st)
+        self._restore_blocked_guidance()
         if st.get("status") == "done" and model_policy.native_launches(st):
             completion_summary.request(self.dir,self.ws,st)
 
@@ -311,6 +319,7 @@ class Session:
             "phase": None, "task_type": ttype, "user_task_type": ttype,
             "roles": {},
             "options": [], "round": 0, "max_rounds": int(max_rounds or config.CFG["max_rounds"]),
+            "max_plan_reviews": 2,
             "verify_failures": 0, "ranking": [], "chosen": None, "tried": [], "last_verdict": None,
             "verify_passed": None, "deep_step": None, "fallback": False,
             # collected data
@@ -527,7 +536,10 @@ class Session:
                  stall=0, last_changed=None,
                  history_recorded=False, verify_failures=0, paused=False, pending=[])
         s.pop("build_task_id", None)
-        s.pop("review_exchanges", None)
+        s.pop("review_recovery_used", None)
+        s.pop("independent_build_action", None)
+        for key in ("review_exchanges", "plan_review_rounds", "counted_plan_review_id", "last_plan_review_id", "plan_feedback"):
+            s.pop(key, None)
         s.pop("planned_current_goal", None)
         s.pop("failed_turn", None)
         s.pop("task_delivery", None)
@@ -555,9 +567,23 @@ class Session:
             self.issue(phases.Turn(s["agents"][0], p["phase"], p["kind"], p["option_ids"]))
         self.save()
 
-    def _last_error_id(self, p):
-        rows = broker.errors(self.dir, p.get("broker_task_id", p["task_id"]))
-        return rows[-1]["id"] if rows else None
+    def _restore_blocked_guidance(self):
+        stop = self.st.get("stop") or {}
+        failed = self.st.get("failed_turn") or self.st.get("broker_failed") or {}
+        if not failed.get("task_id") or stop.get("steps"):
+            return
+        ref = re.search(r"Diagnostic reference: (error-[a-f0-9]+)", stop.get("why", ""), re.I)
+        if not ref:
+            return
+        key = failed.get("broker_task_id") or failed["task_id"]
+        record = next((r for r in broker.errors(self.dir, key) if r["id"] == ref[1]), None)
+        if not record:
+            return
+        guide = stop_guidance.explain(failed.get("kind"), "blocked", self.st.get("blocker"), record["message"])
+        self.st["stop"] = dict(stop, **guide)
+        self.st["detail"] = guide["why"]
+        if guide["needs_you"]:
+            stop_guidance.ask_for_action(self.dir, key, guide)
 
     def _pause(self, rule, why, nxt, blocker=None, steps=None, needs_you=None):
         """Stop the run for one named rule. The page shows the rule, why, and the next step."""
@@ -566,17 +592,11 @@ class Session:
         s["blocker"] = blocker
         s["stop"] = {"rule": rule, "why": why, "next": nxt}
         error_id = self._diagnostic(why, operation=rule)
-        s["stop"] = {"rule": rule, "why": "A diagnostic was recorded: " + error_id,
-                     "next": "Continue to review saved work and create the remaining task.", "error_id": error_id}
         readable = goal_loop.validation_pause(rule, why, nxt, error_id)
-        if rule in ('Agent unavailable', 'No eligible model') or (blocker and not readable):
-            # A named blocker has a fix the user can act on, so show it instead of the generic diagnostic notice.
-            readable = {'rule': rule, 'why': why, 'next': nxt, 'error_id': error_id}
-        if steps and readable:
-            readable = dict(readable, steps=list(steps), needs_you=bool(needs_you))
-        if readable:
-            s['stop'] = readable
-        s["detail"] = readable['why'] if readable else "Task paused. Diagnostic details are available separately."
+        s["stop"] = readable or {"rule": rule, "why": why, "next": nxt, "error_id": error_id}
+        if steps:
+            s["stop"].update(steps=list(steps), needs_you=bool(needs_you))
+        s["detail"] = s["stop"]["why"]
         if not s.get("failed_turn") and s.get("pending"):
             s["failed_turn"] = dict(s["pending"][0])
         self.save()
@@ -925,13 +945,21 @@ class Session:
                 parts.append('Correct the previous goal assessment: ' + '; '.join(problems))
         elif turn.kind in ('exchange', 'plan_review'):
             shared = relay.task_input(self._research_question(), relay.requirements(self.ws)) + project_handoff.prompt(s) + goal_loop.continuation(s)
+            if s.get('task_type') == 'research':
+                shared += '\n\n' + goal_loop.METHOD_QUESTIONS
+                if turn.kind == 'plan_review':
+                    shared += 'Check whether the plan answers these questions where they apply. Do not require a new method for descriptive research.\n'
             if turn.kind == 'exchange':
                 s.pop('plan_verdict', None)
                 parts = [parts[0], roleflow.plan_prompt(shared, s.get('plan_feedback', '')),
                          skill_inventory.prompt(self.ws, s['agents'], s['task'], index=os.path.normpath(self.rel + '/skills.md')),
                          'Save the plan to %s/plan.md. Set task_type in the reply.' % self.rel]
             else:
-                parts = [parts[0], roleflow.review_prompt(shared, os.path.normpath(self.rel + '/plan.md'))]
+                previous = next((e for e in reversed(s.get("entries", []))
+                                 if e.get("kind") == "plan_review" and e.get("task_id") == s.get("last_plan_review_id")), {})
+                prior_file = os.path.normpath(os.path.join(self.rel, previous["file"])) if previous.get("file") else None
+                parts = [parts[0], roleflow.review_prompt(shared, os.path.normpath(self.rel + '/plan.md'),
+                                                         prior_file if s.get("plan_review_rounds") else None)]
         elif fix_of:
             self._diagnostic("\n".join(problems or []), {"task_id": task_id, "kind": turn.kind, "agent": agent})
             parts.append(INSTRUCTIONS[turn.kind].format(d=self.rel, chosen=chosen, title=ctitle, gate_log=""))
@@ -960,6 +988,14 @@ class Session:
         if retry_of:
             parts.append("Resume the same task using saved files. Verify earlier evidence and finish the assigned output. "
                          "Read the current broker task record and relevant diagnostic files. ")
+        if building and s.get("last_verdict") == "REVISE":
+            parts.append("Complete the next feasible deliverable, including independent work while a dependency is "
+                         "blocked. Reconcile inventory details with the resulting files at the end. State which "
+                         "remaining work you can perform and which requires outside input.")
+        if building and s.get("independent_build_action"):
+            parts.append("Finish the independent work identified by the reviewer within existing permissions and budget. "
+                         "Keep blocked items recorded. Report actual results and outstanding deliverables.\n" +
+                         s["independent_build_action"])
         if building and goal_loop.enabled(s) and s.get("goal", {}).get("next_action"):
             parts.append(goal_loop.continuation(s))
         if building and s.get("size") != "trivial":
@@ -967,6 +1003,9 @@ class Session:
         if building and s.get("task_type") == "research":
             parts.append(goal_loop.CREATIVITY)
             parts.append("Deliver the research outputs in the accepted plan. " + orch.ACCESS_CHECK)
+        elif turn.kind == "critique" and s.get("task_type") == "research":
+            parts.append(goal_loop.METHOD_QUESTIONS +
+                         "Check these answers when the method is in scope for this review. Do not reopen unrelated accepted work.")
         if turn.kind in task_output.REVIEW_KINDS and turn.kind not in ("plan_review", "critique"):
             parts.append("Start your review with APPROVED or REVISE and give the evidence for your decision.")
         parts.append(orch.contract(task_id, ack, build=building))
@@ -1041,6 +1080,10 @@ class Session:
         if self._wait_for_jobs(p):
             self.save()
             return
+        if turn.kind in ("build", "revise"):
+            p["prompt"] += ("\nInstall missing declared project dependencies yourself using the project's package manager. "
+                            "If a network or permission restriction blocks installation, use the CLI approval flow when available. "
+                            "Ask the user only for the specific access or input you cannot obtain. Retry after access is granted.")
         if turn.kind in ("build", "revise") and build_order.BUILD_SCREENSHOTS not in p["prompt"]:
             p["prompt"] += "\n" + build_order.BUILD_SCREENSHOTS
         p["assignment_text"] = p["prompt"]
@@ -1389,10 +1432,11 @@ class Session:
                 continue
             self.st["pending"].remove(p)
             self._end_blind_review(p)
-            text = orch.redact(self.st, text)
-            f.write_text(text)
+            public_text = orch.redact(self.st, text)
+            if public_text != text:
+                f.write_text(public_text)
             orch.sanitize_logs(self.ws, self.st)
-            self.accept(p, text)
+            self.accept(p, public_text)
 
     def _problems(self, p, reply, changed):
         probs = list(reply.errors)
@@ -1439,7 +1483,15 @@ class Session:
             broker.ask(self.dir,p.get("broker_task_id",p["task_id"]),reply.prose.strip() or "What information should I use to continue this task?")
         notes = task_output.review_notes(reply.summary) if p["kind"] == "critique" else {}
         raw_detail = reply.prose or reply.summary
-        clean = broker.route_result(self.dir, p, text, reply.to_dict())
+        blocked = reply.outcome in ("blocked", "needs_human")
+        deferred = (p["kind"] == "critique" and reply.verdict == "REVISE" and
+                    reply.outcome == "progress" and stop_guidance.blocked_reason(reply.summary))
+        if blocked or deferred:
+            guide = stop_guidance.explain(p["kind"], "blocked" if deferred else reply.outcome, reply.blocker,
+                                          (reply.blocker_detail or {}).get("missing") or raw_detail, notes)
+            if guide["needs_you"] and reply.outcome != "needs_human":
+                stop_guidance.ask_for_action(self.dir, p.get("broker_task_id", p["task_id"]), guide)
+        clean = broker.route_result(self.dir, p, text, reply.to_dict(), summary=guide["why"] if blocked else None)
         if clean != text:
             reply.prose = reply.summary = clean
         outcome_dir = Path(p.get("outcome_dir") or task_output.directory(self.ws, s.get("title") or s["task"], s["id"]))
@@ -1458,9 +1510,7 @@ class Session:
                                    n=p["n"], file=p["file"], task_id=p["task_id"], verdict=reply.verdict,
                                    outcome=reply.outcome, blocker=reply.blocker, **notes)
                 s['failed_turn'] = dict(p)
-                guide = stop_guidance.explain(p["kind"], reply.outcome, reply.blocker, raw_detail, notes,
-                                              error_id=self._last_error_id(p))
-                self._pause(guide["rule"], guide["why"], notes.get("review_next") or guide["next"],
+                self._pause(guide["rule"], guide["why"], guide["next"],
                             blocker=reply.blocker or "needs_human", steps=guide["steps"], needs_you=guide["needs_you"])
                 return
         if goal_loop.full_cycle(s) and p['kind'] == 'exchange':
@@ -1611,6 +1661,7 @@ class Session:
         if [c for c in changed if not c.startswith(".duo/")]:
             s["code_changed"] = True
         if p["kind"] in ("build", "revise"):
+            s.pop("independent_build_action", None)
             s["last_changed"] = self._guard_value(outcome, blocker, len(real), has_log)
             if p.get("build_package"):
                 workflow = s["build_workflow"]
@@ -1717,6 +1768,7 @@ class Session:
         s = self.st
         if e['kind'] == 'plan_review':
             s['plan_verdict'] = reply.verdict
+            s['last_plan_review_id'] = e.get('task_id') or e.get('n')
             s['plan_feedback'] = reply.prose
             plan = self.dir / 'plan.md'
             s['accepted_plan_signature'] = roleflow.plan_signature(plan) if reply.verdict == 'APPROVED' else None
@@ -1747,8 +1799,16 @@ class Session:
             s.pop("repeat_defect", None)
             s.pop("loop_reason", None)
             s["review_run"] = s.get("review_run", 0) + 1 if reply.verdict != "APPROVED" else 0
+            if reply.verdict == "REVISE" and loop_judge.confirmed_progress(s.get("entries", [])):
+                s["review_run"] = 1
+                s["review_prints"] = s["review_prints"][-1:]
             if loop_judge.due(s["review_run"]) and not repeat_defect.looping(s["review_prints"]):
-                stuck, why = loop_judge.judge(s, self.ws, self.dir)
+                independent = repeat_defect.independent_next(s)
+                if independent:
+                    # Route one known builder action without paying a classifier to rediscover it.
+                    stuck, why = True, "Reviewer identified independent work: " + independent
+                else:
+                    stuck, why = loop_judge.judge(s, self.ws, self.dir)
                 if stuck:
                     s["repeat_defect"], s["loop_reason"] = True, why
         elif e["kind"] == "secure":
@@ -1912,20 +1972,12 @@ class Session:
             self.save()
             return
         if step == "stalled":
-            if s.get("repeat_defect") and s.get("loop_reason"):
-                why = "a loop check found the run is stuck: %s" % s["loop_reason"]
-            elif s.get("repeat_defect"):
-                why = ("the reviewer has raised the same defect %d times in a row and the builder is not fixing it. "
-                       "It is probably something only you can change, such as a file outside this project" % repeat_defect.LOOP_AFTER)
-            elif s.get("stall", 0) >= phases.STALL_LIMIT:
-                why = "the last %d build or revise turns changed no files%s" % (
-                    phases.STALL_LIMIT, ", and a security block is still open" if s.get("sec_blocked") else "")
-            else:
-                why = "the turn budget (%s rounds) or the verify retries ran out" % s["max_rounds"]
             s["status"], s["paused"] = "waiting", True
-            s["detail"] = "Duo stopped this run early: %s. Read the log, then tell Duo what to change, or start again." % why
-            s["stop_reason"] = self.stop_reason()
-            self.add_entry("system", s["phase"] or "deep", "warning", s["detail"], summary=s["detail"])
+            reason = self.stop_reason()
+            s["stop_reason"] = reason
+            s["detail"] = "%s. %s %s" % (reason["rule"], reason["why"], reason["next"])
+            self.add_entry("system", s["phase"] or "deep", "warning", s["detail"], summary=reason["rule"])
+            notify.send("Duo needs you", s["detail"])
             self.save()
             return
         if isinstance(step, list):
@@ -2367,10 +2419,17 @@ class Session:
                             "next": "Review the evidence list below. Resume lets Duo collect the missing records. No new upload is currently requested.",
                             "report": "research/evidence-needed.md"}
             return stop
+        if s.get("phase") == "frame" and s.get("plan_review_rounds", 0) >= s.get("max_plan_reviews", min(2, s.get("max_rounds", 2))):
+            return {"rule": "Plan review limit", "why": "The plan still has required corrections after its review budget.",
+                    "next": "Inspect the open findings. Raise Plan reviews in run settings to authorize another pass."}
         stall = s.get("stall", 0)
+        can_retry = (s.get("paused") and s.get("status") == "waiting" and not s.get("sec_blocked")
+                     and not s.get("blocker") and not s.get("pending") and s.get("phase") == "deep"
+                     and s.get("round", 0) < s.get("max_rounds", 0))
+        retry = {"retry_guard": True, "needs_you": True} if can_retry else {}
         if stall >= phases.STALL_LIMIT:
-            return {"rule": "No-progress guard", "why": "The last %d build or revise turns changed no files (count: %d of %d allowed). Duo stops here so it does not pay for another turn that repeats them." % (phases.STALL_LIMIT, stall, phases.STALL_LIMIT),
-                    "next": "Tell Duo what to change in the chat, or resume. A message or a resume resets this count."}
+            return {**retry, "rule": "No-progress guard", "why": "The last %d build or revise turns changed no files (count: %d of %d allowed). Duo stops here so it does not pay for another turn that repeats them." % (phases.STALL_LIMIT, stall, phases.STALL_LIMIT),
+                    "next": "Tell Duo what needs to change in chat, or give the builder another attempt." if can_retry else "Check the run log for open blockers before resuming."}
         if s.get("verify_failures", 0) >= 2:
             return {"rule": "Verify failed twice", "why": "The verifier rejected the work %d times in a row." % s["verify_failures"],
                     "next": "Read the verifier's reply in the chat, then tell Duo what to fix, or resume."}
@@ -2378,8 +2437,13 @@ class Session:
             return {"rule": "Round limit", "why": "Round %d of %d used, and the critic still asks for changes." % (s["round"], s["max_rounds"]),
                     "next": "Raise Build rounds in the run settings, then resume. New runs start at %d." % config.CFG["max_rounds"]}
         if s.get("repeat_defect"):
-            return {"rule": "Repeated review finding", "why": s.get("loop_reason") or "Several reviews reported the same unresolved defect.",
-                    "next": "Read the latest review. Select Resume to give the builder another attempt."}
+            latest = next((entry for entry in reversed(s.get("entries", [])) if entry.get("kind") == "critique"), {})
+            finding = s.get("loop_reason") or latest.get("summary") or latest.get("prose")
+            if (can_retry and s.get("deep_step") == "critique" and s.get("last_verdict") == "REVISE"
+                    and s.get("roles", {}).get("verifier") and latest.get("n")):
+                retry["review_turn"] = latest["n"]
+            return {**retry, "rule": "Repeated review finding", "why": finding or "Several reviews reported the same unresolved defect.",
+                    "next": "Read the finding and choose how to continue."}
         if s.get("paused") and s.get("detail", "").endswith("Resume to accept it."):
             return {"rule": "High-impact change", "why": s["detail"][:-len(" Resume to accept it.")],
                     "next": "Resume to accept it, or send a message to change it."}
@@ -2406,6 +2470,8 @@ class Session:
         s['conversation'] = run_chat.history(self.dir)
         s['task_context']=task_context.update(self.dir,self.ws,self.st,s['broker'])
         s["stop_reason"] = self.stop_reason()
+        s["reference_labels"] = roleflow.reference_labels(self.ws, s.get("entries", []))
+        s["plan_overview"] = roleflow.plan_overview(self.dir / "plan.md", s.get("accepted_plan_signature"))
         if self.st.get("task_type") == "research":
             s["research_evidence_needed"] = researchflow.evidence_gaps(self.ws, "research")
             s["research_evidence_report"] = "research/evidence-needed.md"
@@ -2477,12 +2543,12 @@ class Session:
         if "sandbox" in changes:
             changes["sandbox"] = resolve_sandbox(changes["sandbox"])
         for key, val in changes.items():
-            if key not in ("mode", "max_rounds", "roles", "sandbox", "approvals"):
+            if key not in ("mode", "max_rounds", "max_plan_reviews", "roles", "sandbox", "approvals"):
                 raise ValueError("unknown setting: %s" % key)
             if key == "mode" and val not in config.MODES:
                 raise ValueError("mode must be one of %s" % ", ".join(config.MODES))
-            if key == "max_rounds" and not (isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 100):
-                raise ValueError("max_rounds must be a whole number from 1 to 100")
+            if key in ("max_rounds", "max_plan_reviews") and not (isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 100):
+                raise ValueError("%s must be a whole number from 1 to 100" % key)
             if key == "roles" and not (isinstance(val, dict) and all(r in role_names for r in val)
                                        and all(a in s["agents"] for a in val.values())):
                 raise ValueError("roles must map role names to agents in this run")
@@ -2495,6 +2561,8 @@ class Session:
         if "mode" in changes and changes["mode"] != s["mode"]:
             s["mode"] = changes["mode"]
             notes.append("mode=%s" % s["mode"])
+        if "max_plan_reviews" in changes:
+            s["max_plan_reviews"] = changes["max_plan_reviews"]
         if "max_rounds" in changes and changes["max_rounds"] != s["max_rounds"]:
             s["max_rounds"] = changes["max_rounds"]
             notes.append("max_rounds=%s" % s["max_rounds"])

@@ -10,6 +10,7 @@ Duo wrapped Claude in a non-interactive call with `acceptEdits`. Reads and edits
 
 - Automatic Claude calls use native `--permission-mode auto` and retain `--no-session-persistence`.
 - Automatic Codex calls use native `--approve-for-me`, ephemeral execution, disabled prompt history, and no shared daemon. The native configuration home restores the user's configured tools.
+- Duo enables network access for new Codex workers in workspace-write mode. Explicit network settings and selected permission profiles take precedence. This applies only to Duo launches.
 - Native deny rules, account restrictions, and sandbox controls still apply. No bypass-permissions or full-access flag is added.
 - Duo's old tool hook is passive. Native worker edits no longer pass through Duo's command catalog, post-change security denial, scope veto, or dependency/deletion approval pause.
 - Known old default launch commands migrate at worker restart. Explicit custom modes and settings stay unchanged.

@@ -75,7 +75,24 @@ def prepare(run_dir, root, state):
     return prompt(inputs, report, state.get('task_type') == 'research')
 
 
-CREATIVITY = (
+METHOD_QUESTIONS = (
+    'Research method questions\n'
+    'When the request calls for a new or improved method, answer these questions in the plan and proposal. '
+    'For descriptive research, do not invent a method or expand the scope.\n'
+    '1. What is the current practice and closest baseline? Which assumption is worth challenging, and what evidence makes it questionable? '
+    'Distinguish a real constraint from a convention.\n'
+    '2. What mechanism from another field could address the same cause? Map the shared relationships, explain where the analogy breaks, '
+    'and say what must change to make it work. If no defensible transfer fits, explain why.\n'
+    '3. Which plausible related variants could fail? For each, name the changed assumption, predicted failure, '
+    'and cheapest informative test or counterexample. A useful failure informs the next proposal; it does not count as a successful solution.\n'
+    '4. What result would distinguish improvement from a superficial change, and what would reject the proposal? '
+    'Use the closest fair baseline and a measurable outcome. For learned systems, compare training-objective, model-component, '
+    'and external-scaffold changes where relevant. Specify what stays fixed, what is held out, and whether the gain persists '
+    'without external help; distinguish transfer from memorization and extra search.\n'
+    'Answer from evidence or label the answer a hypothesis. Ask the user only when a missing decision materially changes the deliverable.\n')
+
+
+CREATIVITY = METHOD_QUESTIONS + (
     'Use this research creativity protocol when developing a method or when evidence challenges the current method. '
     'CONTEXTUALIZE: identify the unresolved tension, assumed truths, and a contribution beyond incremental work. '
     'DIVERGE: develop five distinct lenses A–E: formal/computational, qualitative, causal/experimental, '

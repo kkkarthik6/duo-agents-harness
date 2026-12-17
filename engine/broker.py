@@ -85,6 +85,10 @@ def view(run_dir):
                 item["status"] = "reviewing_previous" if row.get("role") == "continuation_review" else "working"
                 item["assignments"].append(row)
                 item["current_role"] = row.get("role")
+            elif kind == "worker_action":
+                actions = item.setdefault("worker_actions", [])
+                actions.append(row)
+                del actions[:-120]
             elif kind == "checkpoint":
                 item["checkpoints"].append(row)
                 item["outputs"] = row.get("outputs", [])
@@ -197,6 +201,7 @@ def assign(run_dir, p, title, specification, root):
     p["broker_task_id"] = key
     ensure(run_dir, key, title, specification, logical=p.get("logical_task_id", p.get("task", p["task_id"])))
     event(run_dir, "assigned", key, task_id=p["task_id"], attempt=p.get("delivery_id"),
+          turn=p.get("n"), model=p.get("_assigned_model"),
           role=p.get("kind", p.get("stage")), agent=p.get("agent", "unassigned"), specification=p.get("assignment_text", specification),
           reply=str(Path(run_dir) / p.get("file", "replies/recovered.md")), outcome_dir=p.get("outcome_dir"),
           job_registry=p.get("job_registry"), job_task_id=p.get("job_task_id", p["task_id"]), workspace=str(root))
@@ -436,14 +441,14 @@ def errors(run_dir, task_id=None):
     return list(records.values())
 
 
-def route_result(run_dir, p, text, reply):
+def route_result(run_dir, p, text, reply, summary=None):
     """Keep an operational failure's full text only in diagnostic records."""
     if reply.get("outcome") not in ("blocked", "needs_human"):
         return text
     key = p.get("broker_task_id", p["task_id"])
     error_id = error(run_dir, key, text, attempt=p.get("delivery_id"),
                      operation=p.get("kind", p.get("stage")), raw=reply, source=p.get("agent", "agent"))
-    clean = "Task work is incomplete. Saved product files remain available. Diagnostic reference: " + error_id + "."
+    clean = summary or "Task work is incomplete. Saved product files remain available. Diagnostic reference: " + error_id + "."
     path = Path(run_dir) / p["file"]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(clean + "\n")

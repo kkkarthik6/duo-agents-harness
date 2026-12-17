@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from engine.goal_loop import METHOD_QUESTIONS
 from engine import research_workflow as flow, session
 from tests.research_fixture import make_report, make_review, write
 
@@ -21,6 +22,14 @@ class ResearchValidationTests(unittest.TestCase):
 
     def errors(self, review=False):
         return flow.validate(self.root, "research", review=review)[1]
+
+    def test_method_questions_reach_both_research_roles(self):
+        question = "How could a model learn transferable strategies?"
+        for review in (False, True):
+            with self.subTest(review=review):
+                prompt = flow.prompt("research", question, review=review)
+                self.assertIn(METHOD_QUESTIONS, prompt)
+                self.assertTrue(prompt.endswith(question))
 
     def test_full_paper_reading_and_method_proposal_pass(self):
         self.assertEqual(self.errors(), [])

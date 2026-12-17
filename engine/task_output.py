@@ -13,7 +13,7 @@ import secrets
 from datetime import datetime
 from pathlib import Path
 
-from . import protocol
+from . import protocol, stop_guidance
 
 
 GUIDANCE = "In the reply, identify the delivered outputs and any unfinished work or blockers."
@@ -113,8 +113,10 @@ def task_directory(root, title, run_id, task_id):
 
 def instructions(root, folder):
     rel = Path(folder).relative_to(root).as_posix()
-    return ("Outcome folder: `" + rel + "` (read earlier outcomes there). Save requested deliverables "
-            "in it, list their paths in your handoff, keep project source in place, and never overwrite user files.")
+    return (f"Outcome folder: `{rel}`. Read earlier outcomes. Save deliverables here and list paths. "
+            "Keep source in place and preserve user files. Use short prose bullets: Stage input:, Stage work:, "
+            "Stage result: (evidence), Stage remaining:. Distinguish planned from executed experiments. "
+            "Preserve required verdicts and machine-readable formats.")
 
 
 def relative_file(session_dir, folder, task_id, number, actor, suffix=""):
@@ -185,13 +187,23 @@ def review_notes(text):
     """Optional display notes. Missing notes never invalidate a review or trigger a turn."""
     outcomes = {}
     next_action = ""
-    for line in text.splitlines():
-        line = line.strip().lstrip("- ").strip()
-        match = re.fullmatch(r"Outcome ([^:\n]{1,100}):\s*(.+)", line, re.I)
+    in_outcomes = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if re.match(r"^#{1,6}\s", line):
+            in_outcomes = line.lstrip("# ").strip(": ").lower() == "outcomes"
+            continue
+        item = re.match(r"^(?:[-*+]\s+|\d+[.)]\s+)(.+)", line)
+        line = item[1] if item else line
+        if line.lower().startswith("next:"):
+            next_action = line[5:].strip()
+            in_outcomes = False
+            continue
+        match = re.fullmatch(r"Outcome ([^:\n]+):\s*(.+)", line, re.I)
+        if not match and in_outcomes and item:
+            match = re.fullmatch(r"([^:\n]+):\s*(.+)", line)
         if match:
             outcomes[match[1].strip()] = match[2].strip()
-        elif line.lower().startswith("next:"):
-            next_action = line[5:].strip()
     return {"review_outcomes": outcomes, "review_next": next_action} if outcomes or next_action else {}
 
 
@@ -220,6 +232,8 @@ def _titled_verdict(plain):
     lines = [l for l in plain.splitlines() if l.strip()]
     if not lines:
         return None
+    if len(lines) > 1 and re.match(r"^#{1,6}\s+Review\b", lines[0], re.I) and lines[1].strip().upper() == "REVISE":
+        return "REVISE"
     line = re.sub(r"^[\s#>*_`]+", "", lines[0]).rstrip("*_` ")
     m = re.match(r"(?i)(approved|revise)\b[*_`]*\s*(?:[-\u2013\u2014:]\s*(.*))?[.!]?$", line)
     if not m:
@@ -250,6 +264,15 @@ def _unfinished(plain):
     for match in UNFINISHED.finditer(plain):
         line = plain[match.start():plain.find("\n", match.start()) if plain.find("\n", match.start()) != -1 else len(plain)].strip()
         if not NOTHING.match(line):
+            return match
+    # The standard handoff uses markdown bullets and bold labels. Empty,
+    # negative, and completed stage notes are not another build assignment.
+    for match in re.finditer(r"(?im)^[ \t]*(?:[-*]\s+)?(?:\*\*)?Stage remaining(?:\*\*)?:"
+                             r"(?:\*\*)?[ \t]*(.*)$", plain):
+        note = match[1].strip()
+        if note and not re.fullmatch(r"(?:none(?: for this (?:stage|task))?|nothing(?: remains)?|"
+                                     r"no (?:remaining |outstanding )?(?:work|items|actions)(?: remains?)?|"
+                                     r"n/a|complete|completed|ready for (?:independent )?review|(?:independent |final )?review only)[.!]?", note, re.I):
             return match
     # A worker can finish the files while its required browser checks still have no result.
     return re.search(r"(?im)(?:^|(?<=[.!?])\s+)(?:both |the |all |required )?(?:checks|tests) "
@@ -307,7 +330,13 @@ def parse(text, assignment, root=None, changed=()):
     r.complete = data.get("complete") if isinstance(data.get("complete"), bool) else not bool(unfinished)
     if unfinished and not r.remaining:
         r.remaining = [plain[unfinished.start():].strip()]
-    if re.search(r"(?im)^\s*(?:blocked\s*:|cannot continue\b)", plain) and r.outcome == "progress":
+    # A revision can proceed while its verification awaits an external dependency.
+    independent_revision = (kind == "critique" and r.verdict == "REVISE" and
+                            re.search(r"(?im)(?:\b(?:fixes|changes|tasks) (?:above |below )?do not depend on|"
+                                      r"\b(?:independent|remaining|other) (?:work|fixes|tasks) can (?:still )?(?:proceed|continue)|"
+                                      r"^builder: (?:do|implement|fix) [^\n.]+ now\b)", plain))
+    if (r.outcome == "progress" and not independent_revision and
+            (stop_guidance.blocked_reason(plain) or re.search(r"(?im)^\s*cannot continue\b", plain))):
         r.outcome, r.blocker = "blocked", r.blocker or "data_missing"
     r.ready_for_review = r.complete
     if kind == "diverge" and not r.options:

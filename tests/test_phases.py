@@ -35,6 +35,14 @@ class PhaseTests(unittest.TestCase):
         s = st(phase="frame", role_plan_step="review", plan_verdict="REVISE", max_rounds=1)
         self.assertEqual(next_turns(s), "stalled")
 
+    def test_plan_review_budget_is_independent_and_resume_does_not_charge_twice(self):
+        s = st(phase="frame", role_plan_step="review", plan_verdict="REVISE",
+               max_rounds=100, max_plan_reviews=2, plan_review_rounds=1, last_plan_review_id="review-2")
+        self.assertEqual(next_turns(s), "stalled")
+        s["max_plan_reviews"] = 3
+        self.assertEqual(next_turns(s)[0].kind, "exchange")
+        self.assertEqual(s["plan_review_rounds"], 2)
+
     def test_a_failed_verify_runs_out_of_rounds_and_stops(self):
         s = st(phase="verify", chosen="O1", verify_passed=False, round=4, max_rounds=4)
         self.assertEqual(next_turns(s), "stalled")

@@ -41,6 +41,11 @@ class PoolTests(unittest.TestCase):
         self.engine.sessions = {'a':self.a, 'b':self.b}
         self.engine.agents = []
 
+    def test_duplicate_active_start_reuses_session_before_planner_or_model_discovery(self):
+        self.a.st.update(task="My task", start_target=["new", str(self.root.resolve()), "Alpha"])
+        with mock.patch.object(self.engine, "refresh_agents", side_effect=AssertionError("duplicate launch")):
+            self.assertIs(self.engine.start({"task":"My task", "project_name":"Alpha"}), self.a)
+
     def test_two_runs_tick_and_one_failure_does_not_stop_other(self):
         self.a.tick.side_effect = ValueError('one broken run')
         self.engine.tick_runs()
