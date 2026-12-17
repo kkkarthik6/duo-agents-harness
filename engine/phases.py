@@ -9,7 +9,7 @@ issue, a "gate:<name>" request, "pause", "stalled" when the run must stop and as
 user, or "done".
 """
 from dataclasses import dataclass, field
-from . import relay, repeat_defect
+from . import openspec_flow, relay, repeat_defect
 
 
 @dataclass
@@ -72,6 +72,9 @@ def next_turns(state):
         if phase is None or state.get("role_plan_step") == "revise":
             state["role_plan_step"] = "draft"
             return [Turn(roles["lead"], "frame", "exchange")]
+        if state.get("role_plan_step") == "draft" and state.get("size") == "medium" and state.get("accepted_plan_signature"):
+            state.update(phase="decide", plan_verdict="APPROVED")   # medium track: plan, build, one review
+            return []
         if state.get("role_plan_step") == "draft":
             state["role_plan_step"] = "review"
             return [Turn(roles["challenger"], "frame", "plan_review")]
@@ -130,6 +133,8 @@ def next_turns(state):
         return _deep(state, "revise")
     if phase == "deep":
         if state.get("deep_step") == "build":
+            if state.get("size") == "trivial" and state.pop("escalate_request", None) and not state.get("escalated"):
+                return _escalate(state)               # the fast agent found the task bigger than it looked
             if state.pop("ready_for_review", True) is False:
                 if state["round"] >= state["max_rounds"]:
                     return "stalled"
@@ -162,6 +167,13 @@ def next_turns(state):
                 return "gate:smoke"
             state["phase"] = "verify"
             return [Turn(roles["verifier"], "verify", "verify", [state["chosen"]])]
+        if openspec_flow.active(state):
+            # Each REVISE wrote delta change fix-<n>; the builder implements that delta next.
+            state["review_rounds"] = state.get("review_rounds", 0) + 1
+            state["openspec_fix"] = state["review_rounds"]
+            if state["review_rounds"] >= state.get("max_review_rounds", openspec_flow.DEFAULT_REVIEW_LOOPS):
+                state["review_limit_reached"] = True
+                return "stalled"
         if state["round"] >= state["max_rounds"]:
             return "stalled"
         if state.get("repeat_defect") or repeat_defect.looping(state.get("review_prints", [])):

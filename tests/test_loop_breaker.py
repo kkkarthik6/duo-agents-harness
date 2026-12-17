@@ -15,6 +15,13 @@ class RepeatDefectTests(unittest.TestCase):
                 self.assertFalse(task_output.parse(label + " Citation checks are open.", {"kind":"revise"}).complete)
                 self.assertTrue(task_output.parse(label + " None.", {"kind":"revise"}).complete)
 
+    def test_an_explained_none_is_still_a_finished_stage(self):
+        note = "- **Stage remaining:** None. This command-line tool has no graphical screen, so no PNG capture applies."
+        self.assertTrue(task_output.parse(note, {"kind": "build"}).complete)
+        self.assertTrue(task_output.parse("Stage remaining: Nothing; all tasks are ticked.", {"kind": "build"}).complete)
+        for unfinished in ("Stage remaining: None of the tests ran yet.", "Stage remaining: Nothing passes the date check."):
+            self.assertFalse(task_output.parse(unfinished, {"kind": "build"}).complete, unfinished)
+
     def test_markdown_findings_exclude_the_recurring_external_blocker(self):
         self.assertEqual(repeat_defect.required_fixes("**Required fixes**\n1. Fix A.\n\n**Blocked:** B."), "1. Fix A.")
 

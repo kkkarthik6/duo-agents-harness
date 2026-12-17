@@ -76,15 +76,38 @@ npx skills add kkkarthik6/duo@duo
 
 ## How a task runs
 
-Duo first sizes the task.
+Duo first picks a track. A small model scores the request from 0 to 2 on six things: screens, features,
+code footprint, open choices, external pieces (APIs, backend, auth, payments) and how easy it is to check.
+A total of 0-3 is fast, 4 is medium and 5 or more is full (`track_fast_max`, `track_medium_max`). Research
+always takes the full track; auth, payments or data migration take at least medium; "quick" or "one shot"
+in the request asks for fast. The score and scorecard appear under Insights. To choose yourself, set
+**Track** on the start form (Auto, Fast, Medium or Full). Without a small model, keywords decide.
 
-- **Quick path.** A small, direct edit can go straight to one agent. You can turn on an independent review with `quick_review`.
-  If the work stalls or needs more rounds, Duo can move it to the full pipeline.
-- **Full pipeline.**
-  1. A large model inspects the project and writes a plan with checks you can observe.
-  2. A fresh large model critiques the plan and lists every required fix in one pass.
-  3. The builder implements the approved plan. Final verification checks the requested behavior.
-  4. A fresh medium model reviews the changes. Required fixes go back to the builder.
+- **Fast track (default).** Bug fixes, changes to existing code, small features, scripts and questions go
+  straight to one agent: no plan, no review. If that agent finds the task is really a new multi-screen app,
+  a new product or research, it says so and Duo moves it to the full track once. You can add an independent
+  review with `quick_review`.
+- **Medium track** (a feature across several files, one new screen, a multi-step refactor): the planner writes
+  an OpenSpec change (`proposal.md` with the goal, numbered `tasks.md`, spec deltas) with no references and no
+  plan review; the builder implements every task; one review checks it. Approved work is archived; findings become
+  a delta spec in the Delta specs pane. Raise Review loops in run settings to let Duo continue.
+- **Full track** (new multi-screen apps, games, products, research), using [OpenSpec](https://github.com/Fission-AI/OpenSpec)
+  files in the project's own `openspec/` folder:
+  1. **Goal.** `goal.md`: the end goal, how success is checked, and scope, with a References section pointing
+     at what the result should look like: reference websites or apps with links, and screenshots saved in
+     the change's `references/` folder. Duo does not accept the plan without at least one of them.
+     Research runs first save `references.md`: each paper's name, link and why it matters.
+  2. **Plan.** A change in `openspec/changes/duo-<run>/`: `proposal.md`, numbered checkbox `tasks.md`, and
+     `specs/<capability>/spec.md` requirements with WHEN/THEN scenarios. A second model reviews it (2 rounds by default).
+  3. **Build.** The builder implements and ticks every task. Code review starts only when no task is left open.
+  4. **Code review** against `goal.md` and the specs. Defects become a delta change
+     (`duo-<run>-fix-<n>/`) that the builder implements; later reviews check only that delta.
+     After **Review loops** (8 by default, in run settings) the run stops and the **Delta specs** pane lists
+     each open delta with its full path.
+  5. **Archive.** When the run is approved, finished changes are merged into `openspec/specs/` and moved to
+     `openspec/changes/archive/`. In a git project, `openspec/` is ignored locally through `.git/info/exclude`.
+
+Agents follow KISS and YAGNI: the simplest thing that meets the goal, and reviewers treat over-engineering as a defect.
 
 A reviewer is never a weaker tier than the author. When you have two CLIs, Duo reviews across providers,
 which is what catches an author's blind spots. With one CLI it works, and tells you reviews share a provider.

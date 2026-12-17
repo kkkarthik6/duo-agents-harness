@@ -22,6 +22,9 @@ DEFAULTS = {
     "auto_trust": True,
     "decision_mode": "auto",
     "max_rounds": 100,
+    "max_review_rounds": 8,
+    "track_fast_max": 3,          # rubric score (0-12) up to which a task takes the fast track
+    "track_medium_max": 4,        # rubric score up to which a task takes the medium track; above it, full       # code review loops on the full track before open delta specs go to the user
     "sandbox": "off",             # no automatic Duo container; native CLI sandbox controls remain
     "sandbox_cpus": 4,
     "sandbox_memory": "6g",

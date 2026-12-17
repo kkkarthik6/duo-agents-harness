@@ -270,9 +270,11 @@ def _unfinished(plain):
     for match in re.finditer(r"(?im)^[ \t]*(?:[-*]\s+)?(?:\*\*)?Stage remaining(?:\*\*)?:"
                              r"(?:\*\*)?[ \t]*(.*)$", plain):
         note = match[1].strip()
-        if note and not re.fullmatch(r"(?:none(?: for this (?:stage|task))?|nothing(?: remains)?|"
-                                     r"no (?:remaining |outstanding )?(?:work|items|actions)(?: remains?)?|"
-                                     r"n/a|complete|completed|ready for (?:independent )?review|(?:independent |final )?review only)[.!]?", note, re.I):
+        # "None." may be followed by an explanation; "None of the tests ran" is still unfinished work.
+        if note and not re.match(r"(?:none(?: for this (?:stage|task))?|nothing(?: remains)?|"
+                                 r"no (?:remaining |outstanding )?(?:work|items|actions)(?: remains?)?|"
+                                 r"n/a|complete|completed|ready for (?:independent )?review|(?:independent |final )?review only)"
+                                 r"(?:[.!;](?:\s|$)|$)", note, re.I):
             return match
     # A worker can finish the files while its required browser checks still have no result.
     return re.search(r"(?im)(?:^|(?<=[.!?])\s+)(?:both |the |all |required )?(?:checks|tests) "

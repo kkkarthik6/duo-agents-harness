@@ -10,6 +10,9 @@ GLOBAL = {
     "fast_close": ("bool",),
     "triage": ("enum", ("auto", "full")),
     "quick_review": ("bool",),
+    "max_review_rounds": ("int", 1, 100),
+    "track_fast_max": ("int", 0, 12),
+    "track_medium_max": ("int", 0, 12),            # code review loops on the full track
     "auto_completion_summary": ("bool",),
     "decision_mode": ("enum", ("auto","big","always")),
     "completion_summary_provider": ("enum", ("auto", "claude", "codex")),

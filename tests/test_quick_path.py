@@ -18,14 +18,21 @@ class TriageTests(unittest.TestCase):
                      "Build a small CLI called wordstat that prints lines, words and the 5 most common words, with unit tests."):
             self.assertEqual(triage.classify(task)[0], "trivial", task)
 
-    def test_risky_or_wide_work_keeps_the_full_pipeline(self):
-        for task in ("Refactor the auth module to use JWT", "Add an endpoint to the API server", "Migrate the database schema",
-                     "Deploy the app with docker", "Research methods for few-shot learning and write a paper"):
+    def test_new_products_research_and_migrations_keep_the_full_pipeline(self):
+        for task in ("Migrate the database schema", "Research methods for few-shot learning and write a paper",
+                     "Build me an app to track nutrition", "Design all the UI screens for a budget tracker",
+                     "Rewrite the architecture as microservices"):
             self.assertEqual(triage.classify(task)[0], "standard", task)
 
-    def test_a_long_or_many_part_task_is_standard(self):
-        self.assertEqual(triage.classify("word " * 120)[0], "standard")
-        self.assertEqual(triage.classify("\n".join("requirement %d" % i for i in range(9)))[0], "standard")
+    def test_changes_to_existing_code_stay_fast(self):
+        for task in ("Refactor the auth module to use JWT", "Add an endpoint to the API server",
+                     "Fix the login bug in the existing code", "Deploy the app with docker"):
+            self.assertEqual(triage.classify(task)[0], "trivial", task)
+
+    def test_a_long_or_many_part_code_change_is_medium(self):
+        self.assertEqual(triage.classify("word " * 120)[0], "medium")
+        self.assertEqual(triage.classify("\n".join("requirement %d" % i for i in range(9)))[0], "medium")
+        self.assertEqual(triage.classify("Build an app\n" + "\n".join("screen %d" % i for i in range(9)))[0], "standard")
 
     def test_an_empty_task_is_not_trivial(self):
         self.assertEqual(triage.classify("  ")[0], "standard")
@@ -118,7 +125,7 @@ class QuickBriefTests(unittest.TestCase):
 
     def test_the_brief_says_there_is_no_plan_and_no_reviewer(self):
         text = handoff.brief(self.state(), "build")
-        self.assertEqual(text, "# Quick task\nAsk: Fix the typo\n")
+        self.assertEqual(text, "# Quick task\n" + handoff.QUICK_RULES + "\nAsk: Fix the typo\n")
         self.assertIn("Fix the typo", text)
         self.assertNotIn("Plan:", text)
         self.assertNotIn("read next by", text)
@@ -137,7 +144,7 @@ class QuickBriefTests(unittest.TestCase):
         s = self.state()
         ask = "Produce images that look like a modern nutrition tracking app.\nUse these labels exactly:\n  Daily total"
         s["entries"][0]["prose"] = ask
-        self.assertEqual(handoff.brief(s, "build"), "# Quick task\nAsk: " + ask + "\n")
+        self.assertEqual(handoff.brief(s, "build"), "# Quick task\n" + handoff.QUICK_RULES + "\nAsk: " + ask + "\n")
 
     def test_nutrition_image_assignment_as_sent_to_the_worker(self):
         from engine.agents import Agent
@@ -197,14 +204,17 @@ class QuickBriefTests(unittest.TestCase):
                         run.st["pending"].pop()
 
     def test_small_model_selects_only_known_profiles_and_falls_back_on_invalid_output(self):
+        SCORES = dict(screens=1, features=1, footprint=1, choices=1, external=1, checkability=1)
+        ANSWER = json.dumps({"labels": ["app", "markets"], "scores": SCORES, "research": False, "risky": False})
         from engine import initial_planning
         from engine.agents import Agent
         worker = Agent("codex", "Codex", "codex", "codex", "test", {"ready": True})
         with mock.patch("engine.model_catalog.candidates", return_value=[{"cli":"codex","id":"small-test"}]) as models, (
-            mock.patch("engine.helper.run_cli", side_effect=[(True, '["app","markets"]'), (True, '{}')])
+            mock.patch("engine.helper.run_cli", side_effect=[(True, ANSWER), (True, '{}')])
         ) as call:
             route = initial_planning.select("Design a stock dashboard", [worker])
-            self.assertEqual(route, {"profiles":["app","markets"],"source":"small-test"})
+            self.assertEqual(route, {"profiles": ["app", "markets"], "scores": SCORES, "research": False, "risky": False,
+                                     "source": "small-test"})
             self.assertEqual(models.call_args.args[1], "small")
             self.assertTrue(call.call_args.kwargs["read_only"])
             self.assertEqual(initial_planning.select("How can my app make money?", [worker])["profiles"], ["monetization"])

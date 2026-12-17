@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import agents as agentmod, harness, models, shots, bounds, config, history, insights, memory, notify, personal, phases, sandbox, security, trust
-from . import build_workflow as buildflow, research_workflow as researchflow
+from . import build_workflow as buildflow, research_workflow as researchflow, openspec_flow, track_rubric
 from . import repeat_defect, loop_judge, jobs, delivery, model_policy, relay, task_output, broker, summary_agent, orchestration as orch
 from .tmux import capture, pane_dead, pane_env, send_key, send_text, split, tail_lines, tmux
 from .active_runtime import Counter
@@ -249,9 +249,25 @@ class Session:
         return False
 
     # --------------------------------------------------------------- creation
+    @staticmethod
+    def _track(task, task_type, route, override=None):
+        """The phase engine's size and the reason: your override, then the router's rubric scores, then keywords."""
+        if override in track_rubric.TRACKS or route.get("scores"):
+            chosen, why = track_rubric.decide(route.get("scores") or {}, task, research=route.get("research") or task_type == "research",
+                                              risky=route.get("risky", False), override=override,
+                                              fast_max=int(config.CFG.get("track_fast_max", track_rubric.FAST_MAX)),
+                                              medium_max=int(config.CFG.get("track_medium_max", track_rubric.MEDIUM_MAX)))
+            if config.CFG.get("triage", "auto") != "auto" and override not in track_rubric.TRACKS:
+                return "standard", "triage is off"
+            return track_rubric.SIZE[chosen], "%s track: %s" % (chosen.capitalize(), why)
+        size, why = triage.classify(task) if config.CFG.get("triage", "auto") == "auto" else ("standard", "triage is off")
+        if route["profiles"] != ["direct"] or task_type == "research":
+            return "standard", "Initial planning: " + ", ".join(route["profiles"])
+        return size, why
+
     @classmethod
     def create(cls, task, agents, project=None, project_name=None, workspace=None, mode=None,
-               task_type=None, max_rounds=None, approvals="auto", title=None, sandbox_on=False, planning_route=None):
+               task_type=None, max_rounds=None, approvals="auto", title=None, sandbox_on=False, planning_route=None, track=None):
         if not agents:
             raise ValueError("No agent CLIs found. Install Claude Code, Codex or Antigravity.")
         incompatible = [a.id for a in agents if a.capability_check and not a.capability_check['ready']]
@@ -286,10 +302,8 @@ class Session:
         if dynamic_models:
             from . import model_discovery
             model_discovery.refresh(force=True, cwd=ws)
-        size, why = triage.classify(task) if config.CFG.get("triage", "auto") == "auto" else ("standard", "triage is off")
         route = planning_route or initial_planning.select(task, agents, task_type)
-        if route["profiles"] != ["direct"] or task_type == "research":
-            size, why = "standard", "Initial planning: " + ", ".join(route["profiles"])
+        size, why = cls._track(task, task_type, route, track)
         if size == "trivial" and len(agents) > 1:        # one agent does a quick task, so only that one is started
             probe = {"agents": [a.id for a in agents], "workspace": str(ws), "dynamic_models": dynamic_models, "roles": {}}
             agent_failures.seed(probe)
@@ -333,7 +347,10 @@ class Session:
                                 "cmd": (agentmod.boxed(a.id, a.cmd_auto) if sandbox_on else a.cmd_auto) if approvals == "auto" else a.cmd_manual}
                          for a in standby}
         st["codex_guard_since"] = time.time()
-        st.update(size=size, size_reason=why, initial_planning=route, quick_review=bool(config.CFG.get("quick_review", False)))
+        st.update(size=size, size_reason=why, initial_planning=route, quick_review=bool(config.CFG.get("quick_review", False)),
+                  openspec_version=openspec_flow.VERSION,
+                  max_review_rounds=(openspec_flow.MEDIUM_REVIEW_LOOPS if size == "medium" else
+                                     int(config.CFG.get("max_review_rounds", openspec_flow.DEFAULT_REVIEW_LOOPS))))
         if size == "trivial":
             (d / "plan.md").write_text("# Quick task\n\n%s\n" % task.strip())
             st.update(plan_verdict="APPROVED", stage_requests={}, task_type=ttype or "general",
@@ -353,7 +370,8 @@ class Session:
             s.add_entry("system", "task", "notice", "%s login expired a few minutes ago, so this run skips it and uses the other CLI. "
                         "Sign in to it in Terminal to use it again; Duo tries it again after 15 minutes." % who,
                         summary="Skipping %s: login expired" % who)
-        size_note = "Quick task: one agent does it directly, like a CLI alone." if st.get("size") == "trivial" else ""
+        size_note = ("Quick task: one agent does it directly, like a CLI alone." if st.get("size") == "trivial" else
+                     "Medium task: plan, build and one review." if st.get("size") == "medium" else "")
         if size_note:
             s.add_entry("system", "task", "notice", size_note + " Set triage to full in settings for the whole pipeline.", summary=size_note)
         s.register()
@@ -538,7 +556,8 @@ class Session:
         s.pop("build_task_id", None)
         s.pop("review_recovery_used", None)
         s.pop("independent_build_action", None)
-        for key in ("review_exchanges", "plan_review_rounds", "counted_plan_review_id", "last_plan_review_id", "plan_feedback"):
+        for key in ("review_exchanges", "plan_review_rounds", "counted_plan_review_id", "last_plan_review_id", "plan_feedback",
+                    "review_rounds", "openspec_fix", "review_limit_reached", "openspec_archived"):
             s.pop(key, None)
         s.pop("planned_current_goal", None)
         s.pop("failed_turn", None)
@@ -804,7 +823,7 @@ class Session:
 
     def _ensure_research_coverage(self):
         s = self.st
-        if not relay.required(s, 'research'):
+        if not relay.required(s, 'research') or openspec_flow.active(s):
             return False
         if s.get("task_type") != "research" or s.get("phase") not in ("scout", "research_check", "decide", "deep", "feasibility", "verify"):
             return False
@@ -949,7 +968,20 @@ class Session:
                 shared += '\n\n' + goal_loop.METHOD_QUESTIONS
                 if turn.kind == 'plan_review':
                     shared += 'Check whether the plan answers these questions where they apply. Do not require a new method for descriptive research.\n'
-            if turn.kind == 'exchange':
+            if openspec_flow.active(s):
+                openspec_flow.prepare(self.ws)
+            if turn.kind == 'exchange' and openspec_flow.active(s):
+                s.pop('plan_verdict', None)
+                parts = [parts[0], openspec_flow.plan_prompt(self.ws, s, research=s.get('task_type') == 'research'),
+                         roleflow.instructions('lead'), shared, '# Previous review\n' + s.get('plan_feedback', ''),
+                         'Also save %s/plan.md: the goal in one paragraph, the change folder path, and a final '
+                         '"## Builder prompt" section that tells the builder to implement tasks.md. Set task_type in the reply.' % self.rel]
+            elif turn.kind == 'plan_review' and openspec_flow.active(s):
+                parts = [parts[0], 'Review this plan in a fresh session; you did not write it. Do not edit files. '
+                         'Start with APPROVED or REVISE on its own line. For REVISE, list EVERY required correction now, '
+                         'one per line as `file: problem -> fix`.\n' + openspec_flow.plan_review_prompt(self.ws, s) +
+                         roleflow.instructions('challenger') + '\n' + shared]
+            elif turn.kind == 'exchange':
                 s.pop('plan_verdict', None)
                 parts = [parts[0], roleflow.plan_prompt(shared, s.get('plan_feedback', '')),
                          skill_inventory.prompt(self.ws, s['agents'], s['task'], index=os.path.normpath(self.rel + '/skills.md')),
@@ -1000,6 +1032,10 @@ class Session:
             parts.append(goal_loop.continuation(s))
         if building and s.get("size") != "trivial":
             parts.append("Use the accepted plan at %s." % os.path.normpath(self.rel + "/plan.md"))
+        if building and openspec_flow.active(s):
+            parts.append(openspec_flow.build_prompt(self.ws, s))
+        elif turn.kind == "critique" and openspec_flow.active(s):
+            parts.append(openspec_flow.review_prompt(self.ws, s))
         if building and s.get("task_type") == "research":
             parts.append(goal_loop.CREATIVITY)
             parts.append("Deliver the research outputs in the accepted plan. " + orch.ACCESS_CHECK)
@@ -1451,6 +1487,10 @@ class Session:
             probs.append('Write the plan summary')
         if p['kind'] == 'exchange' and not (self.dir / 'plan.md').is_file():
             probs.append('Save the agreed plan to ' + self.rel + '/plan.md')
+        if p['kind'] == 'exchange' and openspec_flow.active(self.st):
+            missing = openspec_flow.missing_plan_files(self.ws, self.st, research=self.st.get('task_type') == 'research')
+            if missing:
+                probs.append('Save the OpenSpec plan files: ' + ', '.join(missing))
         if not reply.errors and p.get("task_id") and p["kind"] in ("build", "revise") and reply.outcome not in ("blocked", "needs_human", "answered"):
             if not reply.freeform:
                 probs += orch.output_errors(self.ws, reply.to_dict(), p["task_id"])
@@ -1671,6 +1711,22 @@ class Session:
                 s["last_build_changed"] = real
             s["last_build_checkpoint"] = p.get("checkpoint")
             s["ready_for_review"] = (reply.complete is True if p.get("task_id") else reply.ready_for_review)
+            if s.get("size") == "trivial" and re.search(r"^\s*ESCALATE:", text, re.M) and not s.get("escalated"):
+                s["escalate_request"] = True
+            if openspec_flow.active(s):
+                # On OpenSpec tracks tasks.md is the definition of done: every workable box ticked and the builder not
+                # blocked. The handoff prose is not parsed for "remaining work"; its wording varies too much.
+                # A task marked BLOCKED cannot be finished by another revise, so the reviewer judges it instead.
+                change = openspec_flow.current_change(self.ws, s)
+                remaining = openspec_flow.open_tasks(change)
+                blocked = [t for t in openspec_flow.open_tasks(change, include_blocked=True) if t not in remaining]
+                s["ready_for_review"] = outcome == "progress" and not remaining
+                if remaining:
+                    self.add_entry("system", p["phase"], "notice", "Review waits until every task is ticked. Open: " +
+                                   "; ".join(remaining[:5]), summary="%d task(s) still open" % len(remaining))
+                elif blocked and s["ready_for_review"]:
+                    self.add_entry("system", p["phase"], "notice", "Review starts with blocked task(s) for the reviewer to judge: " +
+                                   "; ".join(blocked[:5]), summary="%d blocked task(s) go to review" % len(blocked))
             if s["ready_for_review"] and p.get("task_id") and not p.get("build_package"):
                 s["task_delivery"] = orch.receipt(self.ws, p["task_id"], reply.outputs)
                 s["task_delivery"]["status"] = "built"
@@ -1766,6 +1822,9 @@ class Session:
     def absorb(self, e, reply):
         """Fold one accepted reply into the phase-engine state."""
         s = self.st
+        if e['kind'] == 'exchange' and s.get('size') == 'medium':
+            s['plan_verdict'] = 'APPROVED'
+            s['accepted_plan_signature'] = roleflow.plan_signature(self.dir / 'plan.md')
         if e['kind'] == 'plan_review':
             s['plan_verdict'] = reply.verdict
             s['last_plan_review_id'] = e.get('task_id') or e.get('n')
@@ -2230,6 +2289,11 @@ class Session:
             return
         if s.get('goal_loop_version') == 1:
             s['goal_loop_version'] = 2
+        if ok and openspec_flow.active(s) and not s.get("openspec_archived"):
+            s["openspec_archived"] = openspec_flow.archive_finished(self.ws, s)
+            if s["openspec_archived"]:
+                self.add_entry("system", "done", "notice", "Archived the finished OpenSpec changes into openspec/specs:\n" +
+                               "\n".join("- " + path for path in s["openspec_archived"]), summary="OpenSpec changes archived")
         if goal_loop.full_cycle(s) and s.get('goal', {}).get('status') == 'assessing':
             self._issue_goal_assessments()
             return
@@ -2419,6 +2483,13 @@ class Session:
                             "next": "Review the evidence list below. Resume lets Duo collect the missing records. No new upload is currently requested.",
                             "report": "research/evidence-needed.md"}
             return stop
+        if s.get("review_limit_reached") and openspec_flow.active(s):
+            deltas = openspec_flow.open_deltas(self.ws, s)
+            return {"rule": "Review limit reached", "needs_you": True, "deltas": deltas,
+                    "why": "%d code reviews ran (limit %d). Open delta specs: %s" % (
+                        s.get("review_rounds", 0), s.get("max_review_rounds", openspec_flow.DEFAULT_REVIEW_LOOPS),
+                        "; ".join(d["path"] for d in deltas) or "none"),
+                    "next": "See the Delta specs pane. Raise Review loops in run settings and resume, or work the deltas yourself."}
         if s.get("phase") == "frame" and s.get("plan_review_rounds", 0) >= s.get("max_plan_reviews", min(2, s.get("max_rounds", 2))):
             return {"rule": "Plan review limit", "why": "The plan still has required corrections after its review budget.",
                     "next": "Inspect the open findings. Raise Plan reviews in run settings to authorize another pass."}
@@ -2472,6 +2543,7 @@ class Session:
         s["stop_reason"] = self.stop_reason()
         s["reference_labels"] = roleflow.reference_labels(self.ws, s.get("entries", []))
         s["plan_overview"] = roleflow.plan_overview(self.dir / "plan.md", s.get("accepted_plan_signature"))
+        s["open_deltas"] = openspec_flow.open_deltas(self.ws, self.st) if openspec_flow.active(self.st) else []
         if self.st.get("task_type") == "research":
             s["research_evidence_needed"] = researchflow.evidence_gaps(self.ws, "research")
             s["research_evidence_report"] = "research/evidence-needed.md"
@@ -2543,11 +2615,11 @@ class Session:
         if "sandbox" in changes:
             changes["sandbox"] = resolve_sandbox(changes["sandbox"])
         for key, val in changes.items():
-            if key not in ("mode", "max_rounds", "max_plan_reviews", "roles", "sandbox", "approvals"):
+            if key not in ("mode", "max_rounds", "max_plan_reviews", "max_review_rounds", "roles", "sandbox", "approvals"):
                 raise ValueError("unknown setting: %s" % key)
             if key == "mode" and val not in config.MODES:
                 raise ValueError("mode must be one of %s" % ", ".join(config.MODES))
-            if key in ("max_rounds", "max_plan_reviews") and not (isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 100):
+            if key in ("max_rounds", "max_plan_reviews", "max_review_rounds") and not (isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 100):
                 raise ValueError("%s must be a whole number from 1 to 100" % key)
             if key == "roles" and not (isinstance(val, dict) and all(r in role_names for r in val)
                                        and all(a in s["agents"] for a in val.values())):
@@ -2563,6 +2635,10 @@ class Session:
             notes.append("mode=%s" % s["mode"])
         if "max_plan_reviews" in changes:
             s["max_plan_reviews"] = changes["max_plan_reviews"]
+        if "max_review_rounds" in changes:
+            s["max_review_rounds"] = changes["max_review_rounds"]
+            if s.get("review_rounds", 0) < s["max_review_rounds"]:
+                s.pop("review_limit_reached", None)
         if "max_rounds" in changes and changes["max_rounds"] != s["max_rounds"]:
             s["max_rounds"] = changes["max_rounds"]
             notes.append("max_rounds=%s" % s["max_rounds"])

@@ -55,6 +55,8 @@ header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 18
 .slot-header { display: inline-flex; gap: 6px; align-items: center; }
 .slot-home:empty, .slot-settings:empty, .slot-run-side:empty { display: none; }
 .slot-panel { margin: 8px 0; }
+.delta-spec code, .delta-path code { overflow-wrap: anywhere; font-size: 12px; }
+.delta-path { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
 .home { overflow: auto; height: 100%; }
 .home-inner { max-width: 880px; margin: 0 auto; padding: 28px 24px 48px; }
 .home-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
@@ -598,7 +600,7 @@ function wireRunPanes() {
   }
   applyRunPane();
 }
-let startForm = {task_type: "auto", mode: null, agents: null};
+let startForm = {task_type: "auto", track: "auto", mode: null, agents: null};
 
 function confirmBox(msg, yes = "Continue") {
   const d = $("#askDlg");
@@ -697,6 +699,21 @@ function renderProgress(s) {
   const names = PH.map(x => x[0]); const i = names.indexOf(p.phase === "decide" ? "deep" : p.phase);
   const eta = p.eta_s ? ("about " + (p.eta_s[0] < 60 ? "under a minute" : Math.round(p.eta_s[0] / 60) + " to " + Math.max(1, Math.round(p.eta_s[1] / 60)) + " min") + " left") : "time left unknown until a few turns finish";
   lab.textContent = `${i >= 0 ? "Phase " + (i + 1) + " of " + PH.length + ", " : ""}${Math.round((p.done || 0) * 100)}% done, ${eta}`;
+}
+
+function renderDeltas(s) {
+  const ins = $("#inspector");
+  const items = s.open_deltas || [];
+  const body = items.length ? items.map(d => `<div class="section delta-spec"><h4>${esc(d.title)}</h4>
+      <p class="hint">${esc(d.id)}</p>
+      <div class="delta-path"><code>${esc(d.path)}</code> <button class="btn" data-copy="${esc(d.path)}">Copy path</button></div>
+      ${d.open_tasks.length ? `<p><b>Open tasks (${d.open_tasks.length})</b></p><ul>${d.open_tasks.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : `<p class="hint">All tasks ticked; archived when the run is approved.</p>`}
+      <details><summary class="hint">Files</summary><ul>${d.files.map(f => `<li><code>${esc(f)}</code></li>`).join("")}</ul></details></div>`).join("")
+    : '<p class="hint">No open delta specs. Code reviews that find defects write them here.</p>';
+  ins.innerHTML = `<div class="ins-head"><button class="icon-btn" id="closeIns" aria-label="Back to insights">✕</button><h3>Delta specs</h3></div><div class="ins-body">${body}</div>`;
+  $("#closeIns").onclick = () => select(null);
+  ins.querySelectorAll("[data-copy]").forEach(b => b.onclick = async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copy); toast("Path copied."); } catch (e) { toast("Copy did not work. Select the path to copy it."); } });
 }
 
 async function renderChat(s) {
@@ -1088,7 +1105,7 @@ async function loadReadiness() {
 function renderInspector(s) {
   const ins = $("#inspector");
   $("#app").classList.remove("wide");
-  const k = JSON.stringify([s?.id, sel, insTab, !!past, s?.conversation,
+  const k = JSON.stringify([s?.id, sel, insTab, !!past, s?.conversation, s?.open_deltas,
     sel?.startsWith("e:") ? s?.entries.length : null, sel === "chat" ? [s?.entries.length, (s?.helper || []).length, JSON.stringify((s?.helper || []).map(h => !!h.a))] : null, !sel && s ? [s.stats, s.token_use, s.flags, s.roles, s.role_models, s.task_type, s.agent_status, s.restarts] : null]);
   if (k === lastInsKey) return;
   const identity = JSON.stringify([s?.id, sel, insTab, !!past]);
@@ -1097,6 +1114,7 @@ function renderInspector(s) {
   ins.dataset.renderIdentity = identity;
   if (!s) { ins.innerHTML = insightsHtml(null); return; }
   if (sel === "chat") return renderChat(s);
+  if (sel === "deltas") return renderDeltas(s);
   if (sel && (sel.startsWith("e:") || sel.startsWith("p:"))) return renderTurn(s);
   ins.innerHTML = insightsHtml(s);
   ins.querySelectorAll("[data-sel]").forEach(el => el.onclick = () => select(el.dataset.sel));
@@ -1132,6 +1150,15 @@ function tokenUseHtml(u) {
   return `<p><b>${t(u.seconds)}</b> elapsed over ${u.turns} turns. <b>${k(u.in)}</b> tokens in, <b>${k(u.out)}</b> out (estimate).</p>${kinds}<p class="hint">Slowest: ${top}</p>`;
 }
 
+const TRACK_NAMES = {trivial: "Fast", medium: "Medium", standard: "Full"};
+function trackHtml(s) {
+  if (!s.size) return "";
+  const scores = s.initial_planning?.scores;
+  const rows = scores ? Object.entries(scores).map(([k, v]) => `<li>${esc(k)}: <b>${v}</b> of 2</li>`).join("") : "";
+  return `<div class="section"><h4>Track: ${esc(TRACK_NAMES[s.size] || s.size)}</h4><p class="hint">${esc(s.size_reason || "")}</p>
+    ${rows ? `<details><summary class="hint">Scorecard</summary><ul>${rows}</ul></details>` : ""}</div>`;
+}
+
 function insightsHtml(s) {
   if (!s) return `<div class="ins-head"><h3>How it works</h3></div><div class="ins-body prose">
     <ol><li><b>Frame.</b> One agent restates your task and the test for success.</li>
@@ -1153,10 +1180,12 @@ function insightsHtml(s) {
   const independenceNote = sameProvider.length
     ? `<p class="hint" role="note">The ${esc(sameProvider.join(' and '))} run on the same AI provider as the agent they review. Sign in to a second CLI (Claude, Codex or Antigravity) to get a review from a different model family.</p>` : '';
   const unanswered = (s.entries || []).filter(e => e.author === "human" && e.kind === "message").length;
-  return `<div class="ins-head"><h3>Insights</h3><button class="btn" data-sel="chat" style="margin-left:auto">Chat${unanswered ? " (" + unanswered + ")" : ""}</button></div><div class="ins-body">
+  const deltas = (s.open_deltas || []).length;
+  return `<div class="ins-head"><h3>Insights</h3>${deltas ? `<button class="btn" data-sel="deltas" style="margin-left:auto">Delta specs (${deltas})</button>` : ""}<button class="btn" data-sel="chat" style="margin-left:${deltas ? "6px" : "auto"}">Chat${unanswered ? " (" + unanswered + ")" : ""}</button></div><div class="ins-body">
     <div class="section"><div class="metrics">
       <div class="metric"><b>${st.turns || 0}</b><span>agent turns</span></div>
       </div></div>
+    ${trackHtml(s)}
     <div class="section"><h4>What was built</h4>${(s.shots || []).length
       ? `<div class="refgrid">${s.shots.map(x => x.kind === "image"
           ? `<a href="/api/shot?id=${encodeURIComponent(s.id)}&f=${encodeURIComponent(x.file)}" target="_blank" title="Round ${x.round}"><img loading="lazy" alt="Screenshot of round ${x.round}" src="/api/shot?id=${encodeURIComponent(s.id)}&f=${encodeURIComponent(x.file)}"><span class="hint">Round ${x.round}</span></a>`
@@ -1242,6 +1271,8 @@ async function showStart(seed = '', workspace = null) {
         <small>${agents.length > 1 ? "Different models catch each other's mistakes. Two or three works best." : agents.length === 1 ? "One CLI can run separate planning, coding, and independent review agents." : "No agent CLIs found. Install Claude Code, Codex or Antigravity and sign in."}</small></div>
       <div class="field"><span>Type of task</span>${seg("task_type", [["auto", "Let the agents decide"], ["programming", "Programming"], ["research", "Research"], ["general", "General"]], startForm.task_type)}
         <small>Sets the rubric. Programming uses the Ponytail ladder and a design-pattern debate. Research weights evidence and feasibility.</small></div>
+      <div class="field"><span>Track</span>${seg("track", [["auto", "Let Duo score it"], ["fast", "Fast"], ["medium", "Medium"], ["full", "Full"]], startForm.track)}
+        <small>Fast: one agent, no plan or review. Medium: a plan, the build and one review. Full: a goal with references, plan review and review loops.</small></div>
       <div class="field"><span>When should Duo ask you?</span>${seg('mode',[['big','Important choices'],['always','Every ranked choice'],['auto','Let agents choose']],startForm.mode)}<small>Questions appear in Chat. Native tool permissions stay native.</small></div>
       <div class="row2">
         <div class="field"><span>Project</span><select id="project"><option value="">New project</option>${projects.projects.map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join("")}</select>
@@ -1276,7 +1307,7 @@ async function showStart(seed = '', workspace = null) {
     ev.preventDefault();
     const task = $("#task").value.trim(); if (!task) { $("#task").focus(); return toast("Describe the task first."); }
     if (!startForm.agents.length) return toast("Pick at least one agent.");
-    const body = {task, agents: startForm.agents, task_type: startForm.task_type, mode: startForm.mode, max_rounds: +$("#rounds").value,
+    const body = {task, agents: startForm.agents, task_type: startForm.task_type, track: startForm.track, mode: startForm.mode, max_rounds: +$("#rounds").value,
       project: $('#project').value==='@workspace'?'':$("#project").value, workspace:$('#project').selectedOptions[0]?.dataset.workspace || null, project_name: $("#pname").value.trim()};
     const button = ev.currentTarget.querySelector('button[type="submit"]');
     if (button.disabled) return;
@@ -1648,6 +1679,7 @@ async function openSheet(kind) {
       <p class="hint">Changes apply from the next turn. Native CLIs handle tool permissions.</p>
       ${['staged', 'roles'].includes(s.workflow) ? '<p class="hint">' + (s.workflow === 'roles' ? 'Large planner → medium plan reviewer → small coder → separate small code reviewer.' : 'Independent assessments, then build and review. No fixed discussion rounds.') + '</p>' : `<label class="field"><span>Lead–Challenger exchanges (0 disables)</span><input type="number" id="stPlanRounds" min="0" max="10" value="${s.plan_discussion?.rounds ?? s.plan_challenge_rounds ?? 3}"></label>`}
       <label class="field"><span>Plan reviews</span><input type="number" id="stPlanReviews" min="1" max="100" value="${s.max_plan_reviews ?? Math.min(2,s.max_rounds)}"></label>
+      <label class="field"><span>Review loops</span><input type="number" id="stReviewLoops" min="1" max="100" value="${s.max_review_rounds ?? 8}"><small>Code reviews before open delta specs go to you</small></label>
       <label class="field"><span>Build rounds</span><input type="number" id="stRounds" min="1" max="100" value="${s.max_rounds}"></label>
       <label class="field"><span>When should Duo ask you?</span><select id="stDecisionMode">${opt([['big','Important choices'],['always','Every ranked choice'],['auto','Let agents choose']],s.mode)}</select></label>
       <label class="field"><span>Docker sandbox</span><select id="stBox">${opt([["off", "Off"], ["on", "On for this runtime"]], s.sandbox_on ? "on" : "off")}</select></label>
@@ -1657,7 +1689,7 @@ async function openSheet(kind) {
       <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn primary" id="stSave">Save</button></div></div>`;
     sh.showModal();
     $("#stSave").onclick = async () => {
-      const body = {mode: $('#stDecisionMode').value, max_plan_reviews: +$('#stPlanReviews').value, max_rounds: +$("#stRounds").value, sandbox: $("#stBox").value,
+      const body = {mode: $('#stDecisionMode').value, max_plan_reviews: +$('#stPlanReviews').value, max_review_rounds: +$('#stReviewLoops').value, max_rounds: +$("#stRounds").value, sandbox: $("#stBox").value,
         roles: {builder: $("#stBuilder").value, critic: $("#stCritic").value}};
       if ($("#stPlanRounds")) body.plan_challenge_rounds = +$("#stPlanRounds").value;
       try { const r = await api("/api/settings", body); toast(r.relaunched ? "Saved. Restarting the agents." : "Saved. Applies from the next turn."); sh.close(); }

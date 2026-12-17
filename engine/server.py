@@ -279,6 +279,9 @@ class Engine(RunPool):
 
     def _start_once(self, b):
         task = str(b.get("task", "")).strip() or _fail("Write a task first.")
+        track = b.get("track") or None
+        if track not in (None, "auto", "fast", "medium", "full"):
+            _fail("Track must be auto, fast, medium or full.")
         if b.get("project") or b.get("workspace"):
             folder = config.root() / b["project"] if b.get("project") else Path(b["workspace"])
             target = ["existing", str(folder.expanduser().resolve())]
@@ -296,7 +299,8 @@ class Engine(RunPool):
                     return current
         self.refresh_agents(force=True)
         chosen = [a for a in self.agents if not b.get("agents") or a.id in b["agents"]]
-        route = initial_planning.select(task, chosen[:3], b.get("task_type"))
+        route = (initial_planning.select(task, chosen[:3], b.get("task_type")) if track in (None, "auto", "full")
+                 else {"profiles": ["general"], "source": "your track choice"})   # fast or medium needs no routing
         with session.LOCK:
             if b.get('project'):
                 workspace = config.root() / b['project']
@@ -318,7 +322,7 @@ class Engine(RunPool):
                 project=b.get("project") or None, project_name=b.get("project_name") or None,
                 workspace=b.get("workspace") or None, mode=b.get("mode") or None,
                 task_type=b.get("task_type") or None, max_rounds=b.get("max_rounds") or None,
-                approvals=b.get("approvals") or "auto", sandbox_on=box)
+                approvals=b.get("approvals") or "auto", sandbox_on=box, track=None if track == "auto" else track)
             self.session.st['start_target'] = target
             self.session.save()
             self.sessions[self.session.st['id']] = self.session

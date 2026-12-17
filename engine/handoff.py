@@ -91,10 +91,17 @@ def _progress(state, rel, detailed):
     return lines
 
 
+QUICK_RULES = ('Do it directly and fast: the smallest change that works (KISS, YAGNI), no extra features or abstractions. '
+               'Run the relevant existing checks, then report. Building something new from an empty folder is fine '
+               'when you can finish it in one go, such as a single-page tool or a small game. Only if you find before '
+               'changing files that it clearly cannot be done in one go (several screens with their own flows, a backend, '
+               'or research), change nothing and reply with a line `ESCALATE: <reason>`.')
+
+
 def quick_brief(state):
     """A quick task is one turn by one agent: the ask, the user's constraints, and how to do it, nothing else."""
     asks = [e for e in state.get('entries', []) if e.get('kind') in ('task', 'followup')]
-    out = ['# Quick task']
+    out = ['# Quick task', QUICK_RULES]
     if asks:
         out.append('Ask: ' + asks[0]['prose'])
         out += ['Follow-up: ' + e['prose'] for e in asks[1:]]
